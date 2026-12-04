@@ -42,6 +42,9 @@ test('operator boots, creates scripture, separates libraries and edits slides', 
   $('editorText').value = 'Edited verse';
   $('editorText').dispatchEvent(new w.Event('input', { bubbles: true }));
   assert.match($('editorPreview').textContent, /Edited verse/);
+  assert.equal($('editorUnique').checked,false);
+  $('editorUnique').checked=true; $('editorUnique').dispatchEvent(new w.Event('change'));
+  assert.equal($('editorUnique').checked,true);
   $('editorDuplicate').click();
   assert.equal($('editorSlideList').children.length, 2);
   $('editorDelete').click();

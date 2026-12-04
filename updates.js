@@ -17,7 +17,8 @@ function selectRelease(data,current,arch) {
   const name=`Screens-${tag.replace(/^v/,'')}-${arch}.dmg`;
   const url=`${RELEASES}/download/${tag}/${name}`;
   if(!Array.isArray(data.assets)||!data.assets.some(a=>a.name===name&&a.browser_download_url===url))return null;
-  return { version:tag.replace(/^v/,''), notes:String(data.body||'').slice(0,4000), url, page:`${RELEASES}/tag/${tag}` };
+  const asset=data.assets.find(a=>a.name===name&&a.browser_download_url===url);
+  return { digest:asset.digest, version:tag.replace(/^v/,''), notes:String(data.body||'').slice(0,4000), url, page:`${RELEASES}/tag/${tag}` };
 }
 async function check(current,arch,fetcher=fetch) {
   const response=await fetcher(`https://api.github.com/repos/${REPO}/releases/latest`,{headers:{Accept:'application/vnd.github+json','User-Agent':'Screens'},signal:AbortSignal.timeout(10000),redirect:'error'});

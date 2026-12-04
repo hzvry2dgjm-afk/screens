@@ -1,5 +1,6 @@
 const { app, BrowserWindow, ipcMain, screen, powerSaveBlocker, dialog, nativeImage, Menu, shell } = require('electron');
 const updates = require('./updates');
+const installer = require('./installer');
 const fs = require('node:fs');
 const path = require('node:path');
 const { makeInitialState } = require('./model');
@@ -79,8 +80,14 @@ async function checkUpdates(manual=false) {
     }
     if(!updateAvailable) { await dialog.showMessageBox(operator,{message:'No compatible stable update is available.',detail:`Installed: ${app.getVersion()}`});return; }
     const release=updateAvailable;
-    const result=await dialog.showMessageBox(operator,{type:'info',message:`Screens ${release.version} is available`,detail:`Installed: ${app.getVersion()}\n\n${release.notes || 'See GitHub for release notes.'}\n\nInstall only after the service. Screens will not quit or restart automatically.`,buttons:['Later','Back Up & Download'],defaultId:0,cancelId:0});
+    const result=await dialog.showMessageBox(operator,{type:'info',message:`Screens ${release.version} is available`,detail:`Installed: ${app.getVersion()}\n\n${release.notes || 'See GitHub for release notes.'}\n\nInstall only after the service. Screens will restart after installation.`,buttons:['Later','Download & Install Update','Back Up & Download'],defaultId:0,cancelId:0});
     if(result.response===1 && !quitting && operator && !operator.isDestroyed() && (!lastPresentation || lastPresentation.blackout)) {
+      backupForUpdate();
+      const bundle = path.resolve(process.execPath,'../../..');
+      const staged = await installer.stage(release,bundle);
+      if(quitting || !operator || operator.isDestroyed() || !lastPresentation?.blackout) { fs.rmSync(staged.dir,{recursive:true,force:true}); return; }
+      backupForUpdate(); await installer.launch(staged); app.quit();
+    } else if(result.response===2 && !quitting && operator && !operator.isDestroyed() && (!lastPresentation || lastPresentation.blackout)) {
       backupForUpdate(); await shell.openExternal(release.url);
     }
   } catch(error) {
