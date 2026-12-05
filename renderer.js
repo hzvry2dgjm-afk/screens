@@ -17,7 +17,7 @@ function restoreHistory(stack, counterpart) {
   state = JSON.parse(stack.pop()); lastSnapshot = JSON.stringify(state);
   populateEditor(); update(false); historyPaused = false;
   if ($('slideEditorDialog').open) renderSlideEditor();
-  window.presenter.save(state);
+  persistState();
 }
 function moveArray(arr, from, to) {
   if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= arr.length || to >= arr.length || from === to) return false;
@@ -73,9 +73,17 @@ const currentPresentation = () => {
   state.activeSlide = Math.max(0, Math.min(state.activeSlide, Math.max(0, all.length - 1)));
   return { title: activeSong()?.title || 'No song', current: all[state.activeSlide] || null, next: all[state.activeSlide + 1] || null, nextSection: all[state.activeSlide + 1]?.section || null, blackout: state.blackout };
 };
-let saveTimer;
+let saveTimer, savePending = false, saveFailed = false;
+let saveQueue = Promise.resolve();
+function persistState() {
+ const snapshot=clone(state); savePending=true;
+ saveQueue=saveQueue.then(async()=>{await window.presenter.save(snapshot);saveFailed=false;}).catch(()=>{saveFailed=true;});
+ const pending=saveQueue; pending.then(()=>{if(pending===saveQueue){savePending=false;$('saveStatus').textContent=saveFailed?'Save failed':'Saved locally';}}); return pending;
+}
+function markRecent(){const song=activeSong();if(!song||song.type==='custom'||song.type==='scripture')return;state.recentSongs=[song.id,...(state.recentSongs||[]).filter(id=>id!==song.id)].slice(0,20);}
+function confirmUnsavedService(){const saved=state.services.find(s=>s.id===state.currentServiceId);const ids=new Set(state.setlist.map(i=>i.songId));const changed=saved?JSON.stringify(saved.setlist)!==JSON.stringify(state.setlist)||JSON.stringify(saved.songs||[])!==JSON.stringify(state.songs.filter(s=>ids.has(s.id))):state.setlist.length>0;return !changed||confirm('Changes are not saved to the Service Library. The current workspace is saved automatically. Continue?');}
 function update(persist = true) {
-  if (persist) checkpoint();
+  if (persist) { markRecent(); checkpoint(); }
   const p = currentPresentation();
   $('activeTitle').textContent = p.title;
   $('slidePosition').textContent = p.current ? `${p.current.section} · Slide ${state.activeSlide + 1} of ${slides().length}` : 'No slides';
@@ -134,7 +142,7 @@ function update(persist = true) {
   if (persist) {
     $('saveStatus').textContent = 'Saving…';
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => { try { await window.presenter.save(state); $('saveStatus').textContent = 'Saved locally'; } catch { $('saveStatus').textContent = 'Save failed'; } }, 180);
+    persistState();
   }
 }
 function populateEditor() {
@@ -269,7 +277,7 @@ async function refreshDisplays() {
 function renderLibrary(kind = 'song') {
   const isSong = kind === 'song';
   const term = $(isSong ? 'songSearch' : 'slidesSearch').value.toLowerCase();
-  $(isSong ? 'libraryList' : 'slidesLibraryList').replaceChildren(...state.songs.filter(song => (isSong ? song.type !== 'scripture' && song.type !== 'custom' : song.type === 'scripture' || song.type === 'custom') && song.title.toLowerCase().includes(term)).map(song => {
+  $(isSong ? 'libraryList' : 'slidesLibraryList').replaceChildren(...state.songs.filter(song => (isSong ? song.type !== 'scripture' && song.type !== 'custom' : song.type === 'scripture' || song.type === 'custom') && song.title.toLowerCase().includes(term)).sort((a,b)=>{if(!isSong||term)return 0;const recent=state.recentSongs||[];const rank=s=>{const i=recent.indexOf(s.id);return i<0?Infinity:i;};return rank(a)-rank(b)||0;}).map(song => {
     const row = document.createElement('div'); row.className = 'library-row';
     const title = document.createElement('strong'); title.textContent = song.title;
     const add = document.createElement('button'); add.className = 'primary'; add.textContent = 'Add to service';
@@ -284,7 +292,7 @@ function renderServices() {
     const row = document.createElement('div'); row.className = 'library-row';
     const title = document.createElement('strong'); title.textContent = `${service.name} · ${new Date(service.savedAt).toLocaleDateString()}`;
     const load = document.createElement('button'); load.className = 'primary'; load.textContent = 'Open';
-    load.onclick = () => { if (!confirm(`Open “${service.name}”? Current service will be replaced. Save it first if needed.`)) return; try { const doc=window.screensTransfer.service({...service,songs:service.songs||state.songs.filter(song=>service.setlist.some(item=>item.songId===song.id))}); state=window.screensTransfer.merge(state,doc,()=>crypto.randomUUID(),{open:true}).state; state.currentServiceId=service.id; $('serviceName').value=state.serviceName; populateEditor();update();$('servicesDialog').close(); } catch(error){alert(error.message);} };
+    load.onclick = () => { if (!confirmUnsavedService() || !confirm(`Open “${service.name}”?`)) return; try { const doc=window.screensTransfer.service({...service,songs:service.songs||state.songs.filter(song=>service.setlist.some(item=>item.songId===song.id))}); state=window.screensTransfer.merge(state,doc,()=>crypto.randomUUID(),{open:true}).state; state.currentServiceId=service.id; $('serviceName').value=state.serviceName; populateEditor();update();$('servicesDialog').close(); } catch(error){alert(error.message);} };
     const del = document.createElement('button'); del.className = 'secondary'; del.textContent = 'Remove';
     del.onclick = () => { if (!confirm(`Remove saved service “${service.name}”?`)) return; state.services = state.services.filter(s => s.id !== service.id); update(); renderServices(); };
     const exp=document.createElement('button');exp.className='secondary';exp.textContent='Export';exp.onclick=()=>exportDoc(()=>window.screensTransfer.service({...service,songs:service.songs||state.songs.filter(song=>service.setlist.some(item=>item.songId===song.id))}),service.name);
@@ -317,13 +325,18 @@ async function importDoc(text){
   if(open&&base.setlist.length){base.services||=[];base.services.push(transfer.snapshot(base,`${base.serviceName} (before import)`,makeId));}
   const result=transfer.merge(base,doc,makeId,{open});
   // An imported service must never take the congregation live automatically.
-  clearTimeout(saveTimer);await window.presenter.save(result.state);state=result.state;populateEditor();update(false);checkpoint();$('serviceName').value=state.serviceName;renderServices();$('saveStatus').textContent='Imported · saved locally';$('servicesDialog').close();
+  clearTimeout(saveTimer);await saveQueue;await window.presenter.save(result.state);state=result.state;populateEditor();update(false);checkpoint();$('serviceName').value=state.serviceName;renderServices();$('saveStatus').textContent='Imported · saved locally';$('servicesDialog').close();
   alert(`Imported ${result.counts.items} library item(s) and ${result.counts.services} service(s). Existing items retained.${result.counts.conflicts?' Conflicting versions were kept separately.':''}`);
 }
 async function init() {
   if(window.presenter.onUpdateStatus) window.presenter.onUpdateStatus(version=>{const button=$('updateButton');button.hidden=!version;button.textContent=version ? `Update ${version}` : 'Update available';});
   $('updateButton').onclick=()=>{if(state?.blackout) window.presenter.checkUpdates?.();};
   state = await window.presenter.load();
+  state.recentSongs ||= [];
+  state.activeItem=Math.max(0,Math.min(Number(state.activeItem)||0,Math.max(0,state.setlist.length-1)));
+  state.activeSlide=Number(state.activeSlide)||0;
+  $('serviceName').value=state.serviceName||'Current Service';
+  window.addEventListener('beforeunload',event=>{if((savePending||saveFailed)&&!confirm('Local saving has not completed. Close anyway?')){event.preventDefault();event.returnValue=false;}});
   if (window.presenter.desktop) state.blackout = true;
   if (window.presenter.getDisplayConfig) displayConfig = (await window.presenter.getDisplayConfig()).config;
   state.outputs ||= { congregation: null, stage: null };
@@ -362,7 +375,7 @@ async function init() {
     const sections = parseSections(source, Number($('lineCount').value));
     if (!sections.length) { $('buildMessage').textContent = 'No lyric lines found.'; return; }
     let song = creatingSong ? null : activeSong();
-    if (!song) { song = { id: crypto.randomUUID() }; state.songs.push(song); state.setlist.push({ id: crypto.randomUUID(), songId: song.id, sequence: [] }); state.activeItem = state.setlist.length - 1; }
+    if (!song) { const duplicate=state.songs.find(s=>s.type!=='custom'&&s.type!=='scripture'&&s.title.trim().toLowerCase()===title.toLowerCase());if(duplicate&&!confirm(`A song named “${duplicate.title}” already exists. Create a separate copy anyway?`))return; song = { id: crypto.randomUUID() }; state.songs.push(song); state.setlist.push({ id: crypto.randomUUID(), songId: song.id, sequence: [] }); state.activeItem = state.setlist.length - 1; }
     Object.assign(song, { title, source, sections, linesPerSlide: Number($('lineCount').value), layoutVersion: 2 });
     state.setlist[state.activeItem].sequence = sections.map(s => s.id);
     state.activeSlide = 0; creatingSong = false; $('buildMessage').textContent = `${sections.length} sections imported. Ready to present.`; update(); $('builderDialog').close();
@@ -471,7 +484,7 @@ async function init() {
   $('servicesButton').onclick = () => { $('serviceName').value = state.serviceName; renderServices(); $('servicesDialog').showModal(); };
   $('saveServiceButton').onclick = () => { const name = $('serviceName').value.trim() || 'Untitled Service'; const matches = state.services.filter(s => s.name.trim().toLowerCase() === name.toLowerCase()); const existing = matches.find(s => s.id === state.currentServiceId) || matches.sort((a,b) => String(b.savedAt).localeCompare(String(a.savedAt)))[0]; if (existing && !confirm(`Replace saved service “${existing.name}”?`)) return; state.serviceName = name; const referenced = new Set(state.setlist.map(item => item.songId).filter(Boolean)); const snapshot = { id: existing?.id || crypto.randomUUID(), name, setlist: clone(state.setlist), songs: clone(state.songs.filter(song => referenced.has(song.id))), savedAt: new Date().toISOString() }; if (existing) state.services = state.services.map(s => s.id === existing.id ? snapshot : s); else state.services.push(snapshot); state.currentServiceId = snapshot.id; update(); renderServices(); };
   $('duplicateServiceButton').onclick = () => { $('serviceName').value = `${state.serviceName} Copy`; $('saveServiceButton').click(); };
-  $('newServiceButton').onclick = () => { if (!confirm('Start a blank service? Save the current one first if you want to keep it.')) return; state.setlist = []; state.activeItem = 0; state.activeSlide = 0; state.currentServiceId = null; state.serviceName = 'New Service'; $('serviceName').value = state.serviceName; update(); $('servicesDialog').close(); };
+  $('newServiceButton').onclick = () => { if (!confirmUnsavedService() || !confirm('Start a blank service?')) return; state.setlist = []; state.activeItem = 0; state.activeSlide = 0; state.currentServiceId = null; state.serviceName = 'New Service'; $('serviceName').value = state.serviceName; update(); $('servicesDialog').close(); };
   $('exportServiceButton').onclick=()=>exportDoc(()=>window.screensTransfer.service(window.screensTransfer.snapshot(state,$('serviceName').value||state.serviceName,()=>crypto.randomUUID())), $('serviceName').value||state.serviceName);
   $('exportCurrentItem').onclick=()=>{const item=state.setlist[state.activeItem];if(!item||item.type==='divider')return alert('Select a presentation first.');exportDoc(()=>window.screensTransfer.service(window.screensTransfer.snapshot(state,activeSong().title,()=>crypto.randomUUID(),[item])),activeSong().title);};
   $('exportBackupButton').onclick=()=>exportDoc(()=>window.screensTransfer.library(state,()=>crypto.randomUUID()),'Screens Library');

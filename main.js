@@ -9,8 +9,8 @@ let operator, config, lastPresentation = null, timer, quitting = false, active =
 const outputs = new Map(), identifiers = new Set();
 const statePath = () => path.join(app.getPath('userData'), 'presentation.json');
 const configPath = () => path.join(app.getPath('userData'), 'displays.json');
-function read(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
-function write(file, data) { fs.writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 2)); fs.renameSync(`${file}.tmp`, file); }
+function read(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { if(file===statePath()){for(const suffix of ['.tmp','.bak']){try{return JSON.parse(fs.readFileSync(file+suffix,'utf8'));}catch{}}}return fallback; } }
+function write(file, data) { fs.writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 2)); if(file===statePath()&&fs.existsSync(file)){try{JSON.parse(fs.readFileSync(file,'utf8'));fs.copyFileSync(file,file+'.bak');}catch{}} fs.renameSync(`${file}.tmp`, file); }
 const displays = () => screen.getAllDisplays().map(d => describe(d, screen.getPrimaryDisplay().id));
 const physical = id => screen.getAllDisplays().find(d => String(d.id) === id);
 const payload = () => ({ ...(lastPresentation || {}), stageClock: config.clock });
@@ -28,9 +28,11 @@ function openOutput(role, id, preview = false) {
   const d = physical(id);
   if (!d && !preview) return false;
   closeOutput(role);
-  const bounds = d && !preview ? d.bounds : { x: 100, y: 100, width: 960, height: 540 };
+  const boundsFile=path.join(app.getPath('userData'),'window-bounds.json');const candidate=read(boundsFile,{})[role];const visible=candidate&&screen.getAllDisplays().some(display=>{const b=display.workArea;return candidate.x<b.x+b.width-80&&candidate.x+candidate.width>b.x+80&&candidate.y<b.y+b.height-80&&candidate.y+candidate.height>b.y+80;});
+  const bounds = d && !preview ? d.bounds : visible ? candidate : { x: 100, y: 100, width: 960, height: 540 };
   const window = new BrowserWindow({ ...bounds, show: false, frame: preview, movable: preview, resizable: preview, skipTaskbar: !preview, title: `${role} output`, backgroundColor: '#000000', autoHideMenuBar: true, webPreferences: prefs });
   outputs.set(role, { window, id, preview });
+  if(preview){const remember=()=>{if(!window.isDestroyed())write(boundsFile,{...read(boundsFile,{}),[role]:window.getBounds()});};window.on('move',remember);window.on('resize',remember);}
   window.on('closed', () => { if (outputs.get(role)?.window === window) outputs.delete(role); });
   window.webContents.on('did-finish-load', () => { if (!window.isDestroyed()) { window.webContents.send('presentation-update', payload()); window.showInactive(); } });
   window.loadFile('output.html', { query: { role } });
@@ -68,7 +70,7 @@ async function checkUpdates(manual=false) {
   if(updateBusy || quitting || !operator || operator.isDestroyed()) return;
   updateBusy=true;
   try {
-    updateAvailable=await updates.check(app.getVersion(),process.arch);
+    let latestVersion=null;updateAvailable=await updates.check(app.getVersion(),process.arch,undefined,v=>{latestVersion=v;});
     updateMenu();
     if(!operator || operator.isDestroyed() || quitting)return;
     // Never steal focus or open a dialog automatically during a service.
@@ -78,7 +80,7 @@ async function checkUpdates(manual=false) {
       // Manual requests during live output must not trigger installation or dialogs.
       return;
     }
-    if(!updateAvailable) { await dialog.showMessageBox(operator,{message:'No compatible stable update is available.',detail:`Installed: ${app.getVersion()}`});return; }
+    if(!updateAvailable) { await dialog.showMessageBox(operator,{message:'No compatible stable update is available.',detail:`Installed: ${app.getVersion()}\nLatest published: ${latestVersion||'Unavailable'}`});return; }
     const release=updateAvailable;
     const result=await dialog.showMessageBox(operator,{type:'info',message:`Screens ${release.version} is available`,detail:`Installed: ${app.getVersion()}\n\n${release.notes || 'See GitHub for release notes.'}\n\nInstall only after the service. Screens will restart after installation.`,buttons:['Later','Download & Install Update','Back Up & Download'],defaultId:0,cancelId:0});
     if(result.response===1 && !quitting && operator && !operator.isDestroyed() && (!lastPresentation || lastPresentation.blackout)) {

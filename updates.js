@@ -20,10 +20,10 @@ function selectRelease(data,current,arch) {
   const asset=data.assets.find(a=>a.name===name&&a.browser_download_url===url);
   return { digest:asset.digest, version:tag.replace(/^v/,''), notes:String(data.body||'').slice(0,4000), url, page:`${RELEASES}/tag/${tag}` };
 }
-async function check(current,arch,fetcher=fetch) {
+async function check(current,arch,fetcher=fetch,onLatest=()=>{}) {
   const response=await fetcher(`https://api.github.com/repos/${REPO}/releases/latest`,{headers:{Accept:'application/vnd.github+json','User-Agent':'Screens'},signal:AbortSignal.timeout(10000),redirect:'error'});
   if(response.status===404)return null;
   if(!response.ok)throw Error(`Update service returned ${response.status}`);
-  return selectRelease(await response.json(),current,arch);
+  const data=await response.json();onLatest(data.tag_name||null);return selectRelease(data,current,arch);
 }
 module.exports={RELEASES,version,newer,selectRelease,check};
