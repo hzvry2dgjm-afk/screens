@@ -58,12 +58,15 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: actions/download-artifact@v4
         with:
           pattern: Screens-*
           merge-multiple: true
           path: installers
-      - uses: actions/checkout@v4
       - name: Publish intentional version bump
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,6 +77,9 @@ jobs:
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
           latest="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')"
           if [ -n "$latest" ] && [ "$tag" != "$(printf '%s\n' "$tag" "$latest" | sort -V | tail -1)" ]; then exit 0; fi
-          test -f "installers/Screens-${tag#v}-arm64.dmg"
-          test -f "installers/Screens-${tag#v}-x64.dmg"
+          ls -lh installers
+          for arch in arm64 x64; do
+            file="installers/Screens-${tag#v}-${arch}.dmg"
+            test -s "$file" || { echo "::error::Missing installer $file"; exit 1; }
+          done
           gh release create "$tag" installers/*.dmg --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
