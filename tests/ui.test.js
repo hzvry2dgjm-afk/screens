@@ -26,6 +26,10 @@ test('operator boots, creates scripture, separates libraries and edits slides', 
   const $ = id => w.document.getElementById(id);
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal($('activeTitle').textContent, 'Amazing Grace');
+  assert.equal($('operatorStageClock').hidden,false);
+  assert.match($('operatorStageClock').textContent,/\d+:\d{2}/);
+  $('clockEnabled').checked=false;$('clockEnabled').dispatchEvent(new w.Event('change'));
+  await new Promise(resolve=>setTimeout(resolve,10));assert.equal($('operatorStageClock').hidden,true);
   $('scriptureButton').click();
   $('scriptureReference').value = 'John 6:60–61';
   $('scriptureText').value = '60 The first verse.\n61 The second verse.';

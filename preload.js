@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('presenter', {
   desktop: true,
   checkUpdates: () => ipcRenderer.invoke('screens-check-updates'),
+  onUpdateProgress: callback => { const listener=(_event,status)=>callback(status);ipcRenderer.on('screens-update-progress',listener);return ()=>ipcRenderer.removeListener('screens-update-progress',listener); },
   onUpdateStatus: callback => { const listener = (_event, version) => callback(version); ipcRenderer.on('screens-update-status', listener); return () => ipcRenderer.removeListener('screens-update-status', listener); },
   exportTransfer: (doc,name) => ipcRenderer.invoke('transfer-export',doc,name),
   importTransfer: () => ipcRenderer.invoke('transfer-import'),

@@ -54,6 +54,8 @@ function reconcile(force = false) {
   operator.webContents.send('displays-changed');
 }
 let updateAvailable = null, updateBusy = false;
+function logUpdate(message){try{fs.appendFileSync(path.join(app.getPath('userData'),'update.log'),new Date().toISOString()+' '+message+'\n');}catch{}}
+function updateProgress(message,fraction=null){if(operator&&!operator.isDestroyed()){operator.webContents.send('screens-update-progress',message);operator.setProgressBar(!message?-1:fraction===null?2:fraction);}}
 function updateMenu() {
   const menu = Menu.getApplicationMenu();
   const item = menu?.getMenuItemById('screens-update');
@@ -86,18 +88,20 @@ async function checkUpdates(manual=false) {
     if(result.response===1 && !quitting && operator && !operator.isDestroyed() && (!lastPresentation || lastPresentation.blackout)) {
       backupForUpdate();
       const bundle = path.resolve(process.execPath,'../../..');
-      const staged = await installer.stage(release,bundle);
+      logUpdate('Starting update '+release.version);
+      let lastStep='';const staged=await installer.stage(release,bundle,(message,fraction)=>{updateProgress(message,fraction);const step=message.replace(/\d+%/,'');if(step!==lastStep){logUpdate(message);lastStep=step;}});
       if(quitting || !operator || operator.isDestroyed() || !lastPresentation?.blackout) { fs.rmSync(staged.dir,{recursive:true,force:true}); return; }
-      backupForUpdate(); await installer.launch(staged); app.quit();
+      updateProgress('Installing and restarting…');logUpdate('Launching installer: '+staged.dir);backupForUpdate(); await installer.launch(staged); app.quit();
     } else if(result.response===2 && !quitting && operator && !operator.isDestroyed() && (!lastPresentation || lastPresentation.blackout)) {
       backupForUpdate(); await shell.openExternal(release.url);
     }
   } catch(error) {
-    if(manual && operator && !operator.isDestroyed() && !quitting && (!lastPresentation || lastPresentation.blackout)) await dialog.showMessageBox(operator,{type:'warning',message:'Unable to check or download updates.',detail:String(error.message)});
-  } finally { updateBusy=false; }
+    logUpdate('Update failed: '+String(error.message));
+    if(manual && operator && !operator.isDestroyed() && !quitting && (!lastPresentation || lastPresentation.blackout)) {const result=await dialog.showMessageBox(operator,{type:'warning',message:'Unable to check or install update.',detail:String(error.message)+'\nYour library has not been removed. You can download the installer manually.',buttons:['Close','Open Releases'],defaultId:0,cancelId:0});if(result.response===1)await shell.openExternal(updates.RELEASES);}
+  } finally { updateProgress(null);updateBusy=false; }
 }
 function installUpdateMenu() {
-  const template=[...(process.platform==='darwin'?[{role:'appMenu'}]:[]),{role:'editMenu'},{role:'viewMenu'},{role:'windowMenu'},{label:'Updates',submenu:[{id:'screens-update',label:'Check for Updates…',click:()=>checkUpdates(true)},{label:'Previous Releases',click:()=>{if(!lastPresentation||lastPresentation.blackout)shell.openExternal(updates.RELEASES).catch(()=>{});}}]}];
+  const template=[...(process.platform==='darwin'?[{role:'appMenu'}]:[]),{role:'editMenu'},{role:'viewMenu'},{role:'windowMenu'},{label:'Updates',submenu:[{id:'screens-update',label:'Check for Updates…',click:()=>checkUpdates(true)},{label:'Update Log',click:()=>{const file=path.join(app.getPath('userData'),'update.log');if(fs.existsSync(file))shell.openPath(file).catch(()=>{});}},{label:'Previous Releases',click:()=>{if(!lastPresentation||lastPresentation.blackout)shell.openExternal(updates.RELEASES).catch(()=>{});}}]}];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 function createOperator() {

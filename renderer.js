@@ -82,12 +82,29 @@ function persistState() {
 }
 function markRecent(){const song=activeSong();if(!song||song.type==='custom'||song.type==='scripture')return;state.recentSongs=[song.id,...(state.recentSongs||[]).filter(id=>id!==song.id)].slice(0,20);}
 function confirmUnsavedService(){const saved=state.services.find(s=>s.id===state.currentServiceId);const ids=new Set(state.setlist.map(i=>i.songId));const changed=saved?JSON.stringify(saved.setlist)!==JSON.stringify(state.setlist)||JSON.stringify(saved.songs||[])!==JSON.stringify(state.songs.filter(s=>ids.has(s.id))):state.setlist.length>0;return !changed||confirm('Changes are not saved to the Service Library. The current workspace is saved automatically. Continue?');}
+function tickOperatorStageClock() {
+  const el=$('operatorStageClock'), clock=displayConfig.clock;
+  el.hidden=!clock?.enabled;
+  const preview=$('nextPreview');
+  preview.classList.toggle('with-stage-clock',!el.hidden);
+  if(el.hidden)return;
+  const size=Math.max(1.5,Math.min(6,Number(clock.size)||3));
+  el.style.textAlign=['left','center','right'].includes(clock.position)?clock.position:'right';
+  el.style.fontSize='clamp(10px, '+size+'cqw, 36px)';
+  el.textContent=new Date().toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',...(clock.seconds?{second:'2-digit'}:{}),hour12:clock.format!=='24'});
+}
+let temporaryClear=false;
 function update(persist = true) {
   if (persist) { markRecent(); checkpoint(); }
   const p = currentPresentation();
+  tickOperatorStageClock();
+  const nextItem=state.setlist.slice(state.activeItem+1).find(i=>i.type!=='divider'&&state.songs.some(s=>s.id===i.songId));
+  const nextSong=state.songs.find(s=>s.id===nextItem?.songId);
+  $('nextSongCue').hidden=!!p.next||!nextSong;
+  $('nextSongCue').textContent=nextSong?'Up next: '+nextSong.title:'';
   $('activeTitle').textContent = p.title;
   $('slidePosition').textContent = p.current ? `${p.current.section} · Slide ${state.activeSlide + 1} of ${slides().length}` : 'No slides';
-  window.lyricFit.render($('currentPreview'), p.blackout ? ['BLACKOUT'] : (p.current?.lines || ['No slide']), { caps: state.allCaps });
+  window.lyricFit.render($('currentPreview'), p.blackout ? ['BLACKOUT'] : temporaryClear ? ['CLEAR'] : (p.current?.lines || ['No slide']), { caps: state.allCaps });
   window.lyricFit.render($('nextPreview'), p.blackout ? ['BLACKOUT'] : (p.next?.lines || ['End of song']), { caps: state.allCaps });
   $('capsButton').classList.toggle('selected', Boolean(state.allCaps));
   $('capsButton').setAttribute('aria-pressed', String(Boolean(state.allCaps)));
@@ -111,7 +128,7 @@ function update(persist = true) {
     const itemSong = state.songs.find(s => s.id === item.songId);
     subtitle.textContent = `${i + 1} · ${itemSong?.type === 'custom' ? 'Announcement / Slide' : itemSong?.type === 'scripture' ? 'Scripture' : 'Song'}`;
     button.append(title, subtitle);
-    button.onclick = () => { state.activeItem = i; state.activeSlide = 0; populateEditor(); update(); };
+    button.onclick = () => { temporaryClear=false; state.activeItem = i; state.activeSlide = 0; populateEditor(); update(); };
     attachServiceDrag(button, i);
     return button;
   }));
@@ -133,12 +150,12 @@ function update(persist = true) {
     hide.setAttribute('aria-label', hide.title);
     hide.onclick = event => { event.stopPropagation(); item.hiddenSlides ||= []; if (hidden) item.hiddenSlides = item.hiddenSlides.filter(key => key !== slide.slideKey); else item.hiddenSlides.push(slide.slideKey); state.activeSlide = 0; update(); };
     meta.append(name, number, hide); card.append(preview, meta);
-    card.onclick = () => { if (hidden) return; state.activeSlide = activeIndex; update(); };
+    card.onclick = () => { if (hidden) return; temporaryClear=false; state.activeSlide = activeIndex; update(); };
     return card;
   }));
   document.querySelectorAll('.mini-screen').forEach(el => window.lyricFit.fit(el));
   renderArrangement();
-  window.presenter.sendPresentation({ ...p, allCaps: Boolean(state.allCaps), fonts: state.fonts || {}, stageClock: displayConfig.clock });
+  window.presenter.sendPresentation({ ...p, current:temporaryClear?null:p.current, next:temporaryClear?null:p.next, allCaps: Boolean(state.allCaps), fonts: state.fonts || {}, stageClock: displayConfig.clock });
   if (persist) {
     $('saveStatus').textContent = 'Saving…';
     clearTimeout(saveTimer);
@@ -244,6 +261,7 @@ function openSlideEditor() {
   renderSlideEditor();
 }
 function navigate(delta) {
+  temporaryClear=false;
   if (!state) return;
   const last = slides().length - 1;
   if (delta > 0 && state.activeSlide >= last && state.activeItem < state.setlist.length - 1) {
@@ -262,6 +280,8 @@ async function refreshDisplays() {
   displayList = await window.presenter.displays();
   const result = window.presenter.getDisplayConfig ? await window.presenter.getDisplayConfig() : {config:displayConfig,resolved:{}};
   displayConfig = result.config;
+  tickOperatorStageClock();
+  window.lyricFit.fit($('nextPreview'));
   for (const role of ['operator','stage','congregation']) {
     const select = $(`${role}Display`); select.replaceChildren();
     const off = document.createElement('option'); off.value=''; off.textContent=role==='operator'?'Primary display':'Disabled'; select.append(off);
@@ -332,6 +352,8 @@ async function init() {
   if(window.presenter.onUpdateStatus) window.presenter.onUpdateStatus(version=>{const button=$('updateButton');button.hidden=!version;button.textContent=version ? `Update ${version}` : 'Update available';});
   $('updateButton').onclick=()=>{if(state?.blackout) window.presenter.checkUpdates?.();};
   state = await window.presenter.load();
+  setInterval(tickOperatorStageClock,1000);
+  window.presenter.onUpdateProgress?.(progress=>{const el=$('updateProgress');el.hidden=!progress;el.textContent=progress||'';$('updateButton').disabled=!!progress;});
   state.recentSongs ||= [];
   state.activeItem=Math.max(0,Math.min(Number(state.activeItem)||0,Math.max(0,state.setlist.length-1)));
   state.activeSlide=Number(state.activeSlide)||0;
@@ -368,7 +390,7 @@ async function init() {
   $('fontWeight').onchange = () => { state.fonts.weight = Number($('fontWeight').value); update(); };
   $('fontReset').onclick = () => { state.fonts = { congregation: 4, stageCurrent: 4, stageNext: 4.4, weight: 650 }; $('congregationSize').value = 4; $('stageCurrentSize').value = 4; $('stageNextSize').value = 4.4; $('fontWeight').value = '650'; update(); };
   $('nextButton').onclick = () => navigate(1); $('previousButton').onclick = () => navigate(-1);
-  $('blackoutButton').onclick = () => { state.blackout = !state.blackout; update(); };
+  $('blackoutButton').onclick = () => { temporaryClear=false; state.blackout = !state.blackout; update(); };
   $('importButton').onclick = () => {
     const title = $('songTitle').value.trim(), source = $('lyricsInput').value;
     if (!title || !source.trim()) { $('buildMessage').textContent = 'Add a title and lyrics first.'; return; }
@@ -391,7 +413,10 @@ async function init() {
     if (index <= state.activeItem) state.activeItem++;
     $('dividerDialog').close(); update();
   };
-  $('toggleSlidesButton').onclick = () => { const panel = document.querySelector('.slides-section'); const hidden = panel.classList.toggle('collapsed'); $('toggleSlidesButton').textContent = hidden ? 'Show slide grid' : 'Hide slide grid'; };
+  const panel=document.querySelector('.slides-section');
+  panel.classList.toggle('collapsed',!!state.slidesCollapsed);
+  $('toggleSlidesButton').textContent=state.slidesCollapsed?'Show slide grid':'Hide slide grid';
+  $('toggleSlidesButton').onclick=()=>{state.slidesCollapsed=panel.classList.toggle('collapsed');$('toggleSlidesButton').textContent=state.slidesCollapsed?'Show slide grid':'Hide slide grid';persistState();};
   $('editSlidesButton').onclick = openSlideEditor;
   $('editorPrevious').onclick = () => { editorIndex--; renderSlideEditor(); };
   $('editorNext').onclick = () => { editorIndex++; renderSlideEditor(); };
@@ -509,11 +534,12 @@ async function init() {
   document.addEventListener('keydown', event => {
     const tag = event.target.tagName;
     if ((event.metaKey || event.ctrlKey) && event.code === 'KeyK') { event.preventDefault(); $('quickSearchButton').click(); return; }
-    if ((event.metaKey || event.ctrlKey) && event.code === 'KeyZ') { event.preventDefault(); (event.shiftKey ? $('redoButton') : $('undoButton')).click(); return; }
+    if ((event.metaKey || event.ctrlKey) && event.code === 'KeyZ' && !['INPUT','TEXTAREA','SELECT'].includes(tag)) { event.preventDefault(); if(!state.blackout && !document.querySelector('dialog[open]')) return; (event.shiftKey ? $('redoButton') : $('undoButton')).click(); return; }
     if (['INPUT','TEXTAREA','SELECT'].includes(tag) || event.metaKey || event.ctrlKey || event.altKey || document.querySelector('dialog[open]')) return;
     if (event.code === 'ArrowRight' || event.code === 'Space') { event.preventDefault(); navigate(1); }
     if (event.code === 'ArrowLeft') { event.preventDefault(); navigate(-1); }
-    if (event.code === 'KeyB') { event.preventDefault(); state.blackout = !state.blackout; update(); }
+    if (event.code === 'KeyB') { event.preventDefault(); temporaryClear=false; state.blackout = !state.blackout; update(); }
+    if (event.code === 'KeyC' && !event.repeat) { event.preventDefault(); temporaryClear=!temporaryClear; update(false); }
   });
 }
 init().catch(error => { $('saveStatus').textContent = `Startup error: ${error.message}`; });

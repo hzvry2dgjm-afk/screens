@@ -90,3 +90,5 @@
 .library-row button{white-space:nowrap}
 
 #updateButton[hidden] { display: none !important; }
+
+.stage-preview-wrap{position:relative;container-type:inline-size} #operatorStageClock{position:absolute;top:7px;left:10px;right:10px;color:white;font-weight:650;line-height:1.15;font-variant-numeric:tabular-nums;pointer-events:none} #operatorStageClock[hidden],#nextSongCue[hidden],#updateProgress[hidden]{display:none} .next-preview.with-stage-clock{padding-top:clamp(30px,10cqw,54px)} #nextSongCue{margin-top:6px;color:#facc15} #updateProgress{max-width:180px;color:#b3adff;font-variant-numeric:tabular-nums} 
