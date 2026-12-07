@@ -39,13 +39,45 @@ const parseSections = (input, count = 2) => {
   return sections.map((s, i) => ({ id: `section-${i}`, name: s.name, slides: window.textPagination.paginateText(s.lines, count, 42) }));
 };
 const activeSong = () => state.songs.find(s => s.id === state.setlist[state.activeItem]?.songId);
+// Keep legacy position-keyed edits attached to their original slides when an arrangement changes.
+function remapKeys(item, mapKey) {
+  for (const field of ['slideOverrides','slideNotes','slideGroupLinks']) if (item[field]) {
+    item[field] = Object.fromEntries(Object.entries(item[field]).map(([k,v])=>[mapKey(k),v]).filter(([k])=>k!==null));
+  }
+  for (const field of ['hiddenSlides','deletedSlides','slideOrder']) if (item[field]) item[field]=item[field].map(mapKey).filter(k=>k!==null);
+  if (item.customSlides) {
+    const removed=new Set();
+    item.customSlides=item.customSlides.filter(s=>{const k=mapKey(s.after);if(k===null){removed.add('custom:'+s.id);return false;}s.after=k;return true;});
+    let changed=true;while(changed){changed=false;item.customSlides=item.customSlides.filter(s=>{if(!removed.has(s.after))return true;removed.add('custom:'+s.id);changed=true;return false;});}
+    for(const field of ['slideOverrides','slideNotes','slideGroupLinks']) if(item[field]) for(const k of removed)delete item[field][k];
+    for(const field of ['hiddenSlides','deletedSlides','slideOrder']) if(item[field])item[field]=item[field].filter(k=>!removed.has(k));
+  }
+}
+function changeSequence(item, indexes, song) {
+  const old=item.sequence.slice();
+  remapKeys(item,k=>{const m=k.match(/^(\d+):(\d+)$/);if(!m)return k;const next=indexes.indexOf(Number(m[1]));return next<0?null:next+':'+m[2];});
+  item.sequence=indexes.map(i=>typeof i==='number'?old[i]:i.id);
+}
+function resolveGroup(song, sectionId, index) {
+  const seen=new Set();
+  while(true){
+    const key=sectionId+':'+index, group=song?.sections.find(g=>g.id===sectionId), slide=group?.slides[index];
+    if(!slide||seen.has(key))return null;
+    seen.add(key);
+    if(!slide.groupLink)return {group,slide,index};
+    ({sectionId,index}=slide.groupLink);
+  }
+}
+function groupTarget(song, sectionId,index) {return resolveGroup(song,sectionId,index);}
+function syncSongSource(song){if(song.type!=='scripture'&&song.type!=='custom')song.source=song.sections.map(g=>'['+g.name+']\n'+g.slides.map((s,i)=>(resolveGroup(song,g.id,i)?.slide.lines||s.lines).join('\n')).join('\n')).join('\n\n');}
 const allSlides = () => {
   const song = activeSong(), item = state.setlist[state.activeItem];
   const output = [];
   const appendExtras = key => {
     for (const extra of item?.customSlides || []) if (extra.after === key) {
       const slideKey = `custom:${extra.id}`;
-      output.push({ section: extra.section, lines: item.slideOverrides?.[slideKey] || extra.lines, slideKey });
+      const link=item.slideGroupLinks?.[slideKey], target=link&&resolveGroup(song,link.sectionId,link.index);
+      output.push({ section: target?.group.name||extra.section, sectionId:target?.group.id, groupIndex:target?.index, lines:item.slideOverrides?.[slideKey]||target?.slide.lines||extra.lines, slideKey, individualLink:!!target });
       appendExtras(slideKey);
     }
   };
@@ -53,7 +85,9 @@ const allSlides = () => {
     const section = song?.sections.find(s => s.id === id);
     section?.slides.forEach((slide, slideIndex) => {
       const slideKey = `${sectionIndex}:${slideIndex}`;
-      output.push({ ...slide, section: section.name, sectionId: id, groupIndex: slideIndex, slideKey, lines: item.slideOverrides?.[slideKey] || slide.lines });
+      const link=item.slideGroupLinks?.[slideKey];
+      const target=(link&&resolveGroup(song,link.sectionId,link.index))||resolveGroup(song,id,slideIndex)||{group:section,slide,index:slideIndex};
+      output.push({ ...target.slide, section:target.group.name, sectionId:target.group.id, groupIndex:target.index, sourceSectionId:id, sourceIndex:slideIndex, slideKey, individualLink:!!link, sharedLink:!!slide.groupLink, lines:item.slideOverrides?.[slideKey]||target.slide.lines });
       appendExtras(slideKey);
     });
   });
@@ -172,21 +206,33 @@ function renderArrangement() {
   $('editSongButton').textContent = song?.type === 'scripture' ? '✎ Edit scripture' : '✎ Edit current song';
   $('sectionPalette').replaceChildren(...(song?.sections || []).map(section => {
     const button = document.createElement('button'); button.className = `chip ${groupClass(section.name)}`; button.textContent = `＋ ${section.name}`;
+    button.draggable=true;button.title='Click to append or drag into arrangement';
+    button.ondragstart=e=>{e.dataTransfer.setData('application/x-screens-group',section.id);e.dataTransfer.effectAllowed='copy';};
     button.onclick = () => { item.sequence.push(section.id); update(); }; return button;
   }));
   $('sequence').replaceChildren(...(item?.sequence || []).map((id, i) => {
     const el = document.createElement('div'); el.className = `sequence-item ${groupClass(song?.sections.find(s => s.id === id)?.name)}`; el.draggable = true;
     el.append(document.createTextNode(song?.sections.find(s => s.id === id)?.name || id));
     const remove = document.createElement('button'); remove.textContent = '×'; remove.title = 'Remove occurrence';
-    remove.onclick = () => { item.sequence.splice(i, 1); update(); }; el.append(remove);
+    remove.onclick = () => { changeSequence(item,item.sequence.map((_,j)=>j).filter(j=>j!==i),song); update(); }; el.append(remove);
     el.onclick = event => { if (event.target === remove) return; const first = item.sequence.slice(0, i).reduce((sum, sectionId) => sum + (song?.sections.find(s => s.id === sectionId)?.slides.length || 0), 0); state.activeSlide = first; update(); };
-    el.ondragstart = event => { event.dataTransfer.setData('text/plain', String(i)); el.classList.add('dragging'); };
+    el.ondragstart = event => { event.dataTransfer.setData('application/x-screens-arrangement', String(i)); el.classList.add('dragging'); };
     el.ondragend = () => el.classList.remove('dragging');
-    el.ondragover = event => { event.preventDefault(); el.classList.add('over'); };
+    el.ondragover = event => { if(event.dataTransfer.types.some(t=>['application/x-screens-group','application/x-screens-arrangement'].includes(t))){event.preventDefault();el.classList.add('over');} };
     el.ondragleave = () => el.classList.remove('over');
-    el.ondrop = event => { event.preventDefault(); const from = Number(event.dataTransfer.getData('text/plain')); if (Number.isInteger(from) && from >= 0 && from < item.sequence.length) { const [moved] = item.sequence.splice(from, 1); item.sequence.splice(i, 0, moved); update(); } };
+    el.ondrop = event => {event.preventDefault();event.stopPropagation();const rect=el.getBoundingClientRect();dropArrangement(event,i+(event.clientY>rect.top+rect.height/2?1:0));};
     return el;
   }));
+  function dropArrangement(event,to){
+    if(!item||!song)return;
+    const ids=item.sequence.map((_,i)=>i), group=event.dataTransfer.getData('application/x-screens-group'), raw=event.dataTransfer.getData('application/x-screens-arrangement');
+    if(group&&song.sections.some(g=>g.id===group))ids.splice(to,0,{id:group});
+    else if(raw!==''&&Number.isInteger(Number(raw))&&Number(raw)>=0&&Number(raw)<ids.length){const from=Number(raw);ids.splice(from,1);ids.splice(to>from?to-1:to,0,from);}
+    else return;
+    changeSequence(item,ids,song);update();
+  }
+  $('sequence').ondragover=e=>{if(e.dataTransfer.types.some(t=>['application/x-screens-group','application/x-screens-arrangement'].includes(t)))e.preventDefault();};
+  $('sequence').ondrop=e=>{e.preventDefault();dropArrangement(e,item?.sequence.length||0);};
 }
 function groupClass(name = '') {
   if (/^verse/i.test(name)) return 'group-verse';
@@ -228,8 +274,19 @@ function renderSlideEditor() {
   $('slideEditorTitle').textContent = `Edit Slides · ${activeSong()?.title || 'Service item'}`;
   $('editorSlideLabel').textContent = selected ? `${selected.section.toUpperCase()} · SLIDE ${editorIndex + 1} OF ${list.length}` : 'NO SLIDES';
   $('editorText').value = selected?.lines.join('\n') || '';
-  $('editorUnique').checked = Boolean(selected && (selected.sectionId == null || state.setlist[state.activeItem]?.slideOverrides?.[selected.slideKey]));
+  $('editorUnique').checked = Boolean(selected && (selected.sectionId == null || selected.individualLink || state.setlist[state.activeItem]?.slideOverrides?.[selected.slideKey]));
   $('editorUnique').disabled = !selected || selected.sectionId == null;
+  const song=activeSong(), item=state.setlist[state.activeItem], isSong=!!song&&!['custom','scripture'].includes(song.type);
+  $('editorGroupControls').hidden=!isSong;
+  const groupSelect=$('editorGroup'), targetSelect=$('editorGroupSlide');
+  groupSelect.replaceChildren(...(song?.sections||[]).map(g=>{const o=document.createElement('option');o.value=g.id;o.textContent=g.name;return o;}));
+  groupSelect.value=selected?.sectionId||song?.sections[0]?.id||'';
+  function refreshTargets(){const g=song?.sections.find(x=>x.id===groupSelect.value);targetSelect.replaceChildren(...(g?.slides||[]).map((s,i)=>{const o=document.createElement('option');o.value=String(i);o.textContent=(i+1)+' · '+(resolveGroup(song,g.id,i)?.slide.lines||s.lines).join(' / ').slice(0,80);return o;}));}
+  groupSelect.onchange=refreshTargets;refreshTargets();targetSelect.value=String(selected?.groupIndex||0);
+  if(!targetSelect.value)targetSelect.value='0';
+  $('editorLinkStatus').textContent=!selected?'No slide':selected.individualLink?'Individual group link':item?.slideOverrides?.[selected.slideKey]?'Individual text':selected.sharedLink?'Shared group link':selected.sectionId?'Linked to group':'Individual slide';
+  for(const id of ['editorLinkGroup','editorNewGroup','editorRenameGroup','editorRestoreGroup'])$(id).disabled=!selected;
+
   $('editorNotes').value = selected ? state.setlist[state.activeItem]?.slideNotes?.[selected.slideKey] || '' : '';
   $('editorPrevious').disabled = editorIndex === 0;
   $('editorNext').disabled = editorIndex >= list.length - 1;
@@ -237,7 +294,7 @@ function renderSlideEditor() {
   $('editorSlideList').replaceChildren(...list.map((slide, index) => {
     const button = document.createElement('button');
     button.className = `editor-slide-item ${groupClass(slide.section)} ${index === editorIndex ? 'selected' : ''}`;
-    const heading = document.createElement('strong'); heading.textContent = `${index + 1} · ${slide.section}`;
+    const heading = document.createElement('strong'); heading.textContent = `${index + 1} · ${slide.section}${slide.individualLink||state.setlist[state.activeItem]?.slideOverrides?.[slide.slideKey]?' · Individual':slide.sharedLink?' · Linked':''}`;
     const excerpt = document.createElement('span'); excerpt.textContent = slide.lines.join(' / ');
     button.append(heading, excerpt);
     button.onclick = () => { editorIndex = index; renderSlideEditor(); };
@@ -420,11 +477,30 @@ async function init() {
   $('editSlidesButton').onclick = openSlideEditor;
   $('editorPrevious').onclick = () => { editorIndex--; renderSlideEditor(); };
   $('editorNext').onclick = () => { editorIndex++; renderSlideEditor(); };
+  function assignGroup(target){
+    const slide=allSlides()[editorIndex], song=activeSong(), item=state.setlist[state.activeItem];if(!slide||!song)return false;
+    const resolved=resolveGroup(song,target.sectionId,target.index);if(!resolved)return false;
+    if(!$('editorUnique').checked&&slide.sourceSectionId!=null){
+      if(resolved.group.id===slide.sourceSectionId&&resolved.index===slide.sourceIndex)return false;
+      const source=song.sections.find(g=>g.id===slide.sourceSectionId).slides[slide.sourceIndex];
+      source.groupLink={sectionId:resolved.group.id,index:resolved.index};
+      syncSongSource(song);
+    }else{item.slideGroupLinks||={};item.slideGroupLinks[slide.slideKey]={sectionId:resolved.group.id,index:resolved.index};}
+    delete item.slideOverrides?.[slide.slideKey];update();renderSlideEditor();return true;
+  }
+  $('editorLinkGroup').onclick=()=>{const target={sectionId:$('editorGroup').value,index:Number($('editorGroupSlide').value)};assignGroup(target);};
+  $('editorNewGroup').onclick=()=>{const slide=allSlides()[editorIndex],song=activeSong();if(!slide||!song)return;const name=prompt('New group name',slide.section+' (Unique)')?.trim();if(!name)return;const id=crypto.randomUUID();song.sections.push({id,name,slides:[{lines:[...slide.lines]}]});assignGroup({sectionId:id,index:0});syncSongSource(song);update();};
+  $('editorRenameGroup').onclick=()=>{const slide=allSlides()[editorIndex],song=activeSong(),group=song?.sections.find(g=>g.id===slide?.sectionId);if(!group)return;const name=prompt('Rename group throughout song',group.name)?.trim();if(!name)return;group.name=name;syncSongSource(song);update();renderSlideEditor();};
+  $('editorRestoreGroup').onclick=()=>{const slide=allSlides()[editorIndex],song=activeSong(),item=state.setlist[state.activeItem];if(!slide)return;
+    if(slide.individualLink||item.slideOverrides?.[slide.slideKey]){delete item.slideGroupLinks?.[slide.slideKey];delete item.slideOverrides?.[slide.slideKey];}
+    else if(slide.sharedLink&&confirm('Restore original group for all matching slides?')){delete song.sections.find(g=>g.id===slide.sourceSectionId).slides[slide.sourceIndex].groupLink;syncSongSource(song);}
+    update();renderSlideEditor();
+  };
   $('editorUnique').onchange = () => {
     const slide = allSlides()[editorIndex]; if (!slide || slide.sectionId == null) return;
     const item = state.setlist[state.activeItem]; item.slideOverrides ||= {};
     if ($('editorUnique').checked) item.slideOverrides[slide.slideKey] = [...slide.lines];
-    else { if (!confirm('Discard this unique edit and use the shared group?')) { $('editorUnique').checked = true; return; } delete item.slideOverrides[slide.slideKey]; }
+    else { if (!confirm('Discard this unique edit and use the shared group?')) { $('editorUnique').checked = true; return; } delete item.slideOverrides[slide.slideKey]; delete item.slideGroupLinks?.[slide.slideKey]; }
     update(); renderSlideEditor();
   };
   $('editorText').oninput = () => {
@@ -432,20 +508,38 @@ async function init() {
     const lines = $('editorText').value.replace(/\r\n?/g, '\n').split('\n');
     const item = state.setlist[state.activeItem];
     if ($('editorUnique').checked || slide.sectionId == null) { item.slideOverrides ||= {}; item.slideOverrides[slide.slideKey] = lines; }
-    else { const group = activeSong().sections.find(s => s.id === slide.sectionId); group.slides[slide.groupIndex].lines = lines; }
+    else { const group = activeSong().sections.find(s => s.id === slide.sectionId); group.slides[slide.groupIndex].lines = lines; syncSongSource(activeSong()); }
     window.lyricFit.render($('editorPreview'), lines, { caps: state.allCaps });
     allSlides().forEach((entry, index) => { const excerpt = $('editorSlideList').children[index]?.querySelector('span'); if (excerpt) excerpt.textContent = entry.lines.join(' / '); });
     update();
   };
   $('editorNotes').oninput = () => { const slide = allSlides()[editorIndex]; if (!slide) return; const item = state.setlist[state.activeItem]; item.slideNotes ||= {}; item.slideNotes[slide.slideKey] = $('editorNotes').value; update(); };
+  // Structural changes in shared scope update the target group and shift existing positional keys safely.
+  function changeGroupSlides(slide,remove,insert){
+    const song=activeSong(),group=song?.sections.find(g=>g.id===slide.sectionId);if(!group)return false;
+    const at=remove?slide.groupIndex:slide.groupIndex+1;
+    // A linked target cannot be deleted while other slots reference it; preserve existing links.
+    const links=[...song.sections.flatMap(g=>g.slides.map(s=>s.groupLink).filter(Boolean)),...state.setlist.filter(i=>i.songId===song.id).flatMap(i=>Object.values(i.slideGroupLinks||{}))];
+    if(remove&&(group.slides.length===1||links.some(l=>l.sectionId===group.id&&l.index===at))){alert('This is the last slide or is linked elsewhere. Use individual editing or restore the links first.');return false;}
+    for(const item of state.setlist.filter(i=>i.songId===song.id)){
+      remapKeys(item,k=>{const m=k.match(/^(\d+):(\d+)$/);if(!m||item.sequence[Number(m[1])]!==group.id)return k;const n=Number(m[2]);if(remove&&n===at)return null;return m[1]+':'+(n>=at?n+(remove?-1:1):n);});
+    }
+    for(const l of links)if(l.sectionId===group.id&&l.index>=at)l.index+=remove?-1:1;
+    group.slides.splice(at,remove?1:0,...(remove?[]:[{lines:insert}]));
+    syncSongSource(song);return true;
+  }
   $('editorDelete').onclick = () => {
     const slide = allSlides()[editorIndex]; if (!slide) return;
-    const item = state.setlist[state.activeItem]; item.deletedSlides ||= []; item.deletedSlides.push(slide.slideKey);
+    const item = state.setlist[state.activeItem];
+    if(!$('editorUnique').checked&&slide.sectionId!=null&&!['custom','scripture'].includes(activeSong()?.type)){if(!changeGroupSlides(slide,true))return;}
+    else {item.deletedSlides ||= [];item.deletedSlides.push(slide.slideKey);}
     editorIndex = Math.min(editorIndex, allSlides().length - 1); update(); renderSlideEditor();
   };
   function insertExtra(lines) {
     const slide = allSlides()[editorIndex]; if (!slide) return;
-    const item = state.setlist[state.activeItem]; item.customSlides ||= [];
+    const item = state.setlist[state.activeItem];
+    if(!$('editorUnique').checked&&slide.sectionId!=null&&!['custom','scripture'].includes(activeSong()?.type)){if(changeGroupSlides(slide,false,lines)){editorIndex++;update();renderSlideEditor();}return;}
+    item.customSlides ||= [];
     item.customSlides.push({ id: crypto.randomUUID(), after: slide.slideKey, section: slide.section, lines });
     item.slideOrder = []; editorIndex++; update(); renderSlideEditor();
   }
@@ -453,7 +547,7 @@ async function init() {
   $('editorBlank').onclick = () => insertExtra(['']);
   $('editorReset').onclick = () => {
     const slide = allSlides()[editorIndex]; if (!slide) return;
-    const item = state.setlist[state.activeItem]; delete item.slideOverrides?.[slide.slideKey];
+    const item = state.setlist[state.activeItem]; delete item.slideOverrides?.[slide.slideKey]; delete item.slideGroupLinks?.[slide.slideKey];
     update(); renderSlideEditor();
   };
   $('editorSplit').onclick = () => {
@@ -463,6 +557,11 @@ async function init() {
     const first = text.slice(0, point).trim(), second = text.slice(point).trim();
     if (!first || !second) return;
     const item = state.setlist[state.activeItem]; item.slideOverrides ||= {}; item.customSlides ||= [];
+    if(!$('editorUnique').checked&&slide.sectionId!=null&&!['custom','scripture'].includes(activeSong()?.type)){
+      const group=activeSong().sections.find(g=>g.id===slide.sectionId);
+      group.slides[slide.groupIndex].lines=first.split('\n');
+      if(changeGroupSlides(slide,false,second.split('\n'))){editorIndex++;update();renderSlideEditor();}return;
+    }
     item.slideOverrides[slide.slideKey] = first.split('\n');
     item.customSlides.push({ id: crypto.randomUUID(), after: slide.slideKey, section: slide.section, lines: second.split('\n') });
     update(); editorIndex++; renderSlideEditor();

@@ -30,6 +30,17 @@ test('operator boots, creates scripture, separates libraries and edits slides', 
   assert.match($('operatorStageClock').textContent,/\d+:\d{2}/);
   $('clockEnabled').checked=false;$('clockEnabled').dispatchEvent(new w.Event('change'));
   await new Promise(resolve=>setTimeout(resolve,10));assert.equal($('operatorStageClock').hidden,true);
+  // Shared chorus/verse edits, links, and direct drag preserve the arrangement.
+  $('sectionPalette').children[0].click();
+  $('editSlidesButton').click();
+  $('editorText').value='Shared test';$('editorText').dispatchEvent(new w.Event('input'));
+  assert.match($('editorSlideList').lastElementChild.previousElementSibling.textContent,/Shared test/);
+  w.prompt=()=> 'Unique test';
+  $('editorNewGroup').click();
+  assert.match($('editorSlideLabel').textContent,/UNIQUE TEST/);
+  $('editorRestoreGroup').click();
+  assert.match($('editorSlideLabel').textContent,/VERSE 1/);
+  $('slideEditorDialog').close();
   $('scriptureButton').click();
   $('scriptureReference').value = 'John 6:60–61';
   $('scriptureText').value = '60 The first verse.\n61 The second verse.';

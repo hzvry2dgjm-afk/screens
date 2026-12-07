@@ -61,7 +61,7 @@ Click **+ Add Scripture** at the bottom of the service sidebar. Enter a referenc
 
 ## Edit Slides
 
-Choose a song or scripture item and click **Edit Slides**. A large editor opens with a scrollable slide list, full-size preview and text area. Select any thumbnail or use Previous / Next to navigate without closing the editor. Text edits autosave to the current service item. Place the caret between two portions of text and click **Split at cursor** to create another slide; **Reset this slide** restores its original text. Edits are specific to the selected occurrence in the service, not the underlying song library.
+Choose a song or scripture item and click **Edit Slides**. A large editor opens with a scrollable slide list, full-size preview and text area. Select any thumbnail or use Previous / Next to navigate without closing the editor. Text edits autosave to the current service item. Place the caret between two portions of text and click **Split at cursor** to create another slide; **Reset this slide** restores its original text. Song text edits update the shared group by default. Check **Edit this occurrence only** for a local override. Select a group and target slide, then click **Link** to use that group's content; use **Make Unique Group** to create a reusable group from the selected slide, **Rename Group** to rename a group, and **Restore Original Group** to remove a link or override. Drag group chips directly into the arrangement (or click to append).
 
 ## Hide slides
 

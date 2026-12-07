@@ -22,6 +22,7 @@
       const song=byId.get(i.songId);if(!song||!keys(i.sequence)||i.sequence.some(s=>!song.sections.some(g=>g.id===s)))fail('Missing song or arrangement section.');
       for(const k of ['hiddenSlides','deletedSlides','slideOrder'])if(k in i&&!keys(i[k]))fail('Invalid slide order.');
       if('slideOverrides' in i&&(!obj(i.slideOverrides)||!Object.values(i.slideOverrides).every(lines)))fail('Invalid slide edits.');
+      if('slideGroupLinks' in i&&(!obj(i.slideGroupLinks)||!Object.values(i.slideGroupLinks).every(l=>obj(l)&&id(l.sectionId)&&Number.isInteger(l.index)&&l.index>=0&&song.sections.some(g=>g.id===l.sectionId&&l.index<g.slides.length))))fail('Invalid slide group links.');
       if('slideNotes' in i&&(!obj(i.slideNotes)||!Object.values(i.slideNotes).every(str)))fail('Invalid slide notes.');
       if('customSlides' in i){if(!arr(i.customSlides)||!i.customSlides.every(s=>obj(s)&&id(s.id)&&str(s.after)&&str(s.section)&&lines(s.lines)))fail('Invalid custom slides.');uniq(i.customSlides,'custom slide');}
     } uniq(setlist,'service item');
