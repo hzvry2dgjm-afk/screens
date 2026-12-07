@@ -38,6 +38,118 @@ const parseSections = (input, count = 2) => {
   flush();
   return sections.map((s, i) => ({ id: `section-${i}`, name: s.name, slides: window.textPagination.paginateText(s.lines, count, 42) }));
 };
+const arrangementFields=['sequence','slideOverrides','slideGroupLinks','slideNotes','customSlides','hiddenSlides','deletedSlides','slideOrder'];
+const isMusic=s=>s&&!['custom','scripture'].includes(s.type);
+function arrangementSnapshot(item){return Object.fromEntries(arrangementFields.filter(k=>item[k]!==undefined).map(k=>[k,clone(item[k])]));}
+function ensureArrangements(song){
+  if(!isMusic(song))return;
+  if(!song.masterArrangement)song.masterArrangement={name:'Master Arrangement',sequence:song.sections.map(g=>g.id)};
+  song.arrangements||=[];
+}
+function getArrangement(song,id){ensureArrangements(song);return id==='master'?song.masterArrangement:song.arrangements.find(a=>a.id===id);}
+function applyArrangement(item,arr,id){
+  for(const k of arrangementFields)delete item[k];
+  Object.assign(item,arrangementSnapshot(arr));item.sequence||=[];item.arrangementId=id;
+}
+function newServiceItem(song,id='master'){
+  const item={id:crypto.randomUUID(),songId:song.id,sequence:song.sections.map(g=>g.id)};
+  if(isMusic(song)){const arr=getArrangement(song,id)||getArrangement(song,'master');applyArrangement(item,arr,id);}
+  return item;
+}
+function arrangementName(song,item){if(!isMusic(song))return '';return item.arrangementId?getArrangement(song,item.arrangementId)?.name||'Service version':'Service version';}
+function renderArrangementMenu(){
+  const song=activeSong(),item=state.setlist[state.activeItem], panel=$('arrangementControls');
+  panel.hidden=!isMusic(song)||!item;if(panel.hidden)return;
+  ensureArrangements(song);
+  const select=$('arrangementSelect');
+  select.replaceChildren(...[{id:'',name:'Current service version'},{id:'master',name:'Master Arrangement'},...song.arrangements].map(a=>{const o=document.createElement('option');o.value=a.id;o.textContent=a.name;return o;}));
+  select.value=getArrangement(song,item.arrangementId)?item.arrangementId:'';
+  $('arrangementStatus').textContent='Editing '+arrangementName(song,item)+' in this service. Save explicitly to update the library.';
+}
+function switchArrangement(id){
+  const song=activeSong(),item=state.setlist[state.activeItem];if(!isMusic(song)||!item)return;
+  const arr=getArrangement(song,id);if(!arr){renderArrangementMenu();return;}
+  if(!confirm('Load '+arr.name+' into this service item? Current service edits will be replaced. Save as a new arrangement first to keep them.')){renderArrangementMenu();return;}
+  applyArrangement(item,arr,id);state.activeSlide=0;update();
+}
+function saveArrangement(mode){
+  const song=activeSong(),item=state.setlist[state.activeItem];if(!isMusic(song)||!item)return;
+  ensureArrangements(song);
+  let id=item.arrangementId,existing=getArrangement(song,id);
+  if(mode==='master'){
+    if(!confirm('Replace the master arrangement with this service version? Existing service items remain unchanged.'))return;
+    song.masterArrangement={name:'Master Arrangement',...arrangementSnapshot(item)};id='master';
+  }else if(mode==='save'&&existing){
+    if(id==='master'){saveArrangement('master');return;}
+    Object.assign(existing,arrangementSnapshot(item));for(const k of arrangementFields)if(!(k in item))delete existing[k];
+  }else{
+    const name=prompt(mode==='duplicate'?'Name for the master copy':'Name for the new arrangement',mode==='duplicate'?'Master Copy':'Sunday Arrangement')?.trim();if(!name)return;
+    if(song.arrangements.some(a=>a.name.toLowerCase()===name.toLowerCase())||name.toLowerCase()==='master arrangement'){alert('An arrangement with that name already exists.');return;}
+    id=crypto.randomUUID();const source=mode==='duplicate'?song.masterArrangement:item;
+    song.arrangements.push({id,name,...arrangementSnapshot(source)});
+    if(mode==='duplicate')applyArrangement(item,song.arrangements.at(-1),id);
+  }
+  item.arrangementId=id;update();
+}
+function manageArrangement(action){
+  const song=activeSong(),item=state.setlist[state.activeItem];if(!isMusic(song)||!item)return;
+  const a=getArrangement(song,item.arrangementId);if(!a||item.arrangementId==='master'){alert('Select a custom arrangement first.');return;}
+  if(action==='rename'){const name=prompt('Arrangement name',a.name)?.trim();if(!name)return;if(name.toLowerCase()==='master arrangement'||song.arrangements.some(x=>x!==a&&x.name.toLowerCase()===name.toLowerCase())){alert('That name is already used.');return;}a.name=name;}
+  else if(action==='delete'){if(!confirm('Delete this saved arrangement? Existing service versions will remain.'))return;song.arrangements=song.arrangements.filter(x=>x.id!==a.id);for(const i of state.setlist)if(i.songId===song.id&&i.arrangementId===a.id)delete i.arrangementId;}
+  else if(action==='promote'){if(!confirm('Make this saved arrangement the master?'))return;song.masterArrangement={name:'Master Arrangement',...arrangementSnapshot(a)};}
+  update();
+}
+let medleyDraft=[];
+let medleySources=[];
+const medleyColors=['#60a5fa','#c084fc','#34d399','#fbbf24','#f472b6','#a3e635'];
+function openMedley(){medleyDraft=[];medleySources=[];$('medleyTitle').value='';$('medleySearch').value='';renderMedley();$('medleyDialog').showModal();}
+function renderMedley(){
+  const term=$('medleySearch').value.trim().toLowerCase();
+  $('medleySongList').replaceChildren(...state.songs.filter(s=>isMusic(s)&&s.type!=='medley'&&s.title.toLowerCase().includes(term)).map(song=>{
+    const b=document.createElement('button');b.className='secondary';b.textContent=(medleySources.includes(song.id)?'✓ ':'＋ ')+song.title;
+    b.onclick=()=>{if(!medleySources.includes(song.id))medleySources.push(song.id);renderMedley();};return b;
+  }));
+  const palette=$('medleyPalette');palette.replaceChildren();
+  for(const [n,id] of medleySources.entries()){
+    const song=state.songs.find(s=>s.id===id);if(!song)continue;
+    const heading=document.createElement('h3');heading.textContent=song.title;heading.style.color=medleyColors[n%medleyColors.length];palette.append(heading);
+    const chips=document.createElement('div');chips.className='chips';
+    for(const g of song.sections){
+      const button=document.createElement('button');button.className='chip';button.textContent='＋ '+g.name;button.draggable=true;
+      const data={songId:id,groupId:g.id};button.onclick=()=>{medleyDraft.push(data);renderMedley();};
+      button.ondragstart=e=>{e.dataTransfer.setData('application/x-screens-medley-group',JSON.stringify(data));e.dataTransfer.effectAllowed='copy';};chips.append(button);
+    }palette.append(chips);
+  }
+  const list=$('medleySequence');list.replaceChildren();
+  function drop(e,to){e.preventDefault();e.stopPropagation();
+    const group=e.dataTransfer.getData('application/x-screens-medley-group'),from=e.dataTransfer.getData('application/x-screens-medley-index');
+    if(group){try{const data=JSON.parse(group);if(medleySources.includes(data.songId)&&state.songs.find(s=>s.id===data.songId)?.sections.some(g=>g.id===data.groupId))medleyDraft.splice(to,0,data);}catch{}}
+    else if(from!==''&&Number.isInteger(Number(from))&&Number(from)>=0&&Number(from)<medleyDraft.length){const i=Number(from);const [x]=medleyDraft.splice(i,1);medleyDraft.splice(to>i?to-1:to,0,x);}
+    renderMedley();
+  }
+  const allow=e=>{if(e.dataTransfer.types.some(t=>t==='application/x-screens-medley-group'||t==='application/x-screens-medley-index'))e.preventDefault();};
+  list.ondragover=allow;list.ondrop=e=>drop(e,medleyDraft.length);
+  for(const [i,entry] of medleyDraft.entries()){
+    const song=state.songs.find(s=>s.id===entry.songId),group=song?.sections.find(g=>g.id===entry.groupId);if(!group)continue;
+    const row=document.createElement('div');row.className='sequence-item';row.draggable=true;row.style.borderLeft='4px solid '+medleyColors[medleySources.indexOf(song.id)%medleyColors.length];row.append(document.createTextNode(group.name+' · '+song.title));
+    const remove=document.createElement('button');remove.textContent='×';remove.title='Remove group';remove.onclick=()=>{medleyDraft.splice(i,1);renderMedley();};row.append(remove);
+    row.ondragstart=e=>e.dataTransfer.setData('application/x-screens-medley-index',String(i));row.ondragover=allow;row.ondrop=e=>{const rect=row.getBoundingClientRect();drop(e,i+(e.clientY>rect.top+rect.height/2?1:0));};list.append(row);
+  }
+  $('saveMedley').disabled=!medleyDraft.length;
+}
+function saveMedley(){
+  const title=$('medleyTitle').value.trim();if(!title||!medleyDraft.length){alert('Enter a name and add groups.');return;}
+  if(new Set(medleyDraft.map(x=>x.songId)).size<2){alert('Choose groups from at least two songs.');return;}
+  const sections=[],sequence=[],map=new Map();
+  for(const entry of medleyDraft){
+    const song=state.songs.find(s=>s.id===entry.songId),g=song?.sections.find(x=>x.id===entry.groupId);if(!g)continue;
+    const key=JSON.stringify([song.id,g.id]);if(!map.has(key)){
+      const id=crypto.randomUUID();map.set(key,id);sections.push({id,name:g.name+' · '+song.title,sourceTitle:song.title,originalSlides:g.slides.map((s,i)=>({lines:clone(resolveGroup(song,g.id,i)?.slide.lines||s.lines)})),slides:g.slides.map((s,i)=>({lines:clone(resolveGroup(song,g.id,i)?.slide.lines||s.lines)}))});
+    }sequence.push(map.get(key));
+  }
+  const song={id:crypto.randomUUID(),type:'medley',title,sections,layoutVersion:2,masterArrangement:{name:'Master Arrangement',sequence},arrangements:[]};syncSongSource(song);
+  state.songs.push(song);state.setlist.push(newServiceItem(song));state.activeItem=state.setlist.length-1;state.activeSlide=0;populateEditor();$('medleyDialog').close();update();
+}
 const activeSong = () => state.songs.find(s => s.id === state.setlist[state.activeItem]?.songId);
 // Keep legacy position-keyed edits attached to their original slides when an arrangement changes.
 function remapKeys(item, mapKey) {
@@ -203,6 +315,7 @@ function populateEditor() {
 }
 function renderArrangement() {
   const song = activeSong(), item = state.setlist[state.activeItem];
+  renderArrangementMenu();
   $('editSongButton').textContent = song?.type === 'scripture' ? '✎ Edit scripture' : '✎ Edit current song';
   $('sectionPalette').replaceChildren(...(song?.sections || []).map(section => {
     const button = document.createElement('button'); button.className = `chip ${groupClass(section.name)}`; button.textContent = `＋ ${section.name}`;
@@ -276,6 +389,7 @@ function renderSlideEditor() {
   $('editorText').value = selected?.lines.join('\n') || '';
   $('editorUnique').checked = Boolean(selected && (selected.sectionId == null || selected.individualLink || state.setlist[state.activeItem]?.slideOverrides?.[selected.slideKey]));
   $('editorUnique').disabled = !selected || selected.sectionId == null;
+  
   const song=activeSong(), item=state.setlist[state.activeItem], isSong=!!song&&!['custom','scripture'].includes(song.type);
   $('editorGroupControls').hidden=!isSong;
   const groupSelect=$('editorGroup'), targetSelect=$('editorGroupSlide');
@@ -358,10 +472,11 @@ function renderLibrary(kind = 'song') {
     const row = document.createElement('div'); row.className = 'library-row';
     const title = document.createElement('strong'); title.textContent = song.title;
     const add = document.createElement('button'); add.className = 'primary'; add.textContent = 'Add to service';
-    add.onclick = () => { state.setlist.push({ id: crypto.randomUUID(), songId: song.id, sequence: song.sections.map(s => s.id) }); state.activeItem = state.setlist.length - 1; state.activeSlide = 0; populateEditor(); $(isSong ? 'libraryDialog' : 'slidesLibraryDialog').close(); update(); };
+    add.onclick = () => { state.setlist.push(newServiceItem(song)); state.activeItem = state.setlist.length - 1; state.activeSlide = 0; populateEditor(); $(isSong ? 'libraryDialog' : 'slidesLibraryDialog').close(); update(); };
     const del = document.createElement('button'); del.className = 'danger'; del.textContent = 'Delete'; del.onclick = () => confirmLibraryDeletion(song);
     const exp = document.createElement('button'); exp.className='secondary'; exp.textContent='Export'; exp.onclick=()=>exportDoc(()=>window.screensTransfer.item(song),song.title);
-    row.append(title, add, exp, del); return row;
+    if(isSong){ensureArrangements(song);const select=document.createElement('select');select.setAttribute('aria-label','Arrangement for '+song.title);for(const a of [{id:'master',name:'Master Arrangement'},...song.arrangements]){const o=document.createElement('option');o.value=a.id;o.textContent=a.name;select.append(o);}add.onclick=()=>{state.setlist.push(newServiceItem(song,select.value));state.activeItem=state.setlist.length-1;state.activeSlide=0;populateEditor();$('libraryDialog').close();update();};row.append(title,select,add,exp,del);}
+    else row.append(title,add,exp,del);return row;
   }));
 }
 function renderServices() {
@@ -383,7 +498,7 @@ function renderQuickSearch() {
     const title = document.createElement('strong'); title.textContent = `${song.type === 'scripture' ? '▣' : '♫'} ${song.title}`;
     const existing = state.setlist.findIndex(item => item.songId === song.id);
     const action = document.createElement('button'); action.className = 'primary'; action.textContent = existing >= 0 ? 'Jump' : 'Add';
-    action.onclick = () => { if (existing >= 0) state.activeItem = existing; else { state.setlist.push({ id: crypto.randomUUID(), songId: song.id, sequence: song.sections.map(s => s.id) }); state.activeItem = state.setlist.length - 1; } state.activeSlide = 0; populateEditor(); update(); $('searchDialog').close(); };
+    action.onclick = () => { if (existing >= 0) state.activeItem = existing; else { state.setlist.push(newServiceItem(song)); state.activeItem = state.setlist.length - 1; } state.activeSlide = 0; populateEditor(); update(); $('searchDialog').close(); };
     row.append(title, action); return row;
   }));
 }
@@ -432,6 +547,7 @@ async function init() {
     } else song.sections = parseSections(song.source, song.linesPerSlide || 2);
     song.layoutVersion = 2;
   }
+  for(const song of state.songs)ensureArrangements(song);
   populateEditor(); update(false); lastSnapshot = JSON.stringify(state); await refreshDisplays();
   $('undoButton').onclick = () => restoreHistory(history, redoHistory);
   $('redoButton').onclick = () => restoreHistory(redoHistory, history);
@@ -455,11 +571,25 @@ async function init() {
     if (!sections.length) { $('buildMessage').textContent = 'No lyric lines found.'; return; }
     let song = creatingSong ? null : activeSong();
     if (!song) { const duplicate=state.songs.find(s=>s.type!=='custom'&&s.type!=='scripture'&&s.title.trim().toLowerCase()===title.toLowerCase());if(duplicate&&!confirm(`A song named “${duplicate.title}” already exists. Create a separate copy anyway?`))return; song = { id: crypto.randomUUID() }; state.songs.push(song); state.setlist.push({ id: crypto.randomUUID(), songId: song.id, sequence: [] }); state.activeItem = state.setlist.length - 1; }
+    // Rebuilding raw lyrics can invalidate existing arrangement references. Preserve by creating a separate song.
+    if(song.sections&&isMusic(song)){
+      if(!confirm('Rebuilding lyrics creates a separate song copy to protect all existing groups and arrangements. Continue?'))return;
+      song={id:crypto.randomUUID()};state.songs.push(song);state.setlist.push({id:crypto.randomUUID(),songId:song.id,sequence:[]});state.activeItem=state.setlist.length-1;
+    }
     Object.assign(song, { title, source, sections, linesPerSlide: Number($('lineCount').value), layoutVersion: 2 });
-    state.setlist[state.activeItem].sequence = sections.map(s => s.id);
+    ensureArrangements(song);applyArrangement(state.setlist[state.activeItem],song.masterArrangement,'master');
     state.activeSlide = 0; creatingSong = false; $('buildMessage').textContent = `${sections.length} sections imported. Ready to present.`; update(); $('builderDialog').close();
   };
-  $('resetSequence').onclick = () => { const item = state.setlist[state.activeItem]; if (!item) return; item.sequence = activeSong().sections.map(s => s.id); update(); };
+  $('resetSequence').onclick=()=>{const item=state.setlist[state.activeItem],song=activeSong();if(!item||!song)return;if(isMusic(song))switchArrangement(getArrangement(song,item.arrangementId)?item.arrangementId:'master');else{item.sequence=song.sections.map(s=>s.id);update();}};
+  $('arrangementSelect').onchange=()=>switchArrangement($('arrangementSelect').value);
+  $('saveArrangement').onclick=()=>saveArrangement('save');
+  $('newArrangement').onclick=()=>saveArrangement('new');
+  $('duplicateMaster').onclick=()=>saveArrangement('duplicate');
+  $('saveMaster').onclick=()=>saveArrangement('master');
+  $('renameArrangement').onclick=()=>manageArrangement('rename');
+  $('deleteArrangement').onclick=()=>manageArrangement('delete');
+  $('promoteArrangement').onclick=()=>manageArrangement('promote');
+  $('medleyButton').onclick=openMedley;$('medleySearch').oninput=renderMedley;$('saveMedley').onclick=saveMedley;
   $('dividerButton').onclick = () => { $('dividerTitle').value = ''; $('dividerPosition').value = 'before'; $('dividerDialog').showModal(); $('dividerTitle').focus(); };
   $('saveDividerButton').onclick = () => {
     const title = $('dividerTitle').value.trim();
@@ -494,6 +624,7 @@ async function init() {
   $('editorRestoreGroup').onclick=()=>{const slide=allSlides()[editorIndex],song=activeSong(),item=state.setlist[state.activeItem];if(!slide)return;
     if(slide.individualLink||item.slideOverrides?.[slide.slideKey]){delete item.slideGroupLinks?.[slide.slideKey];delete item.slideOverrides?.[slide.slideKey];}
     else if(slide.sharedLink&&confirm('Restore original group for all matching slides?')){delete song.sections.find(g=>g.id===slide.sourceSectionId).slides[slide.sourceIndex].groupLink;syncSongSource(song);}
+    else if(song.type==='medley'){const g=song.sections.find(g=>g.id===slide.sectionId);const original=g?.originalSlides?.[slide.groupIndex];if(original&&confirm('Restore this medley slide to the copied original lyrics?')){g.slides[slide.groupIndex].lines=clone(original.lines);syncSongSource(song);}}
     update();renderSlideEditor();
   };
   $('editorUnique').onchange = () => {
@@ -519,9 +650,9 @@ async function init() {
     const song=activeSong(),group=song?.sections.find(g=>g.id===slide.sectionId);if(!group)return false;
     const at=remove?slide.groupIndex:slide.groupIndex+1;
     // A linked target cannot be deleted while other slots reference it; preserve existing links.
-    const links=[...song.sections.flatMap(g=>g.slides.map(s=>s.groupLink).filter(Boolean)),...state.setlist.filter(i=>i.songId===song.id).flatMap(i=>Object.values(i.slideGroupLinks||{}))];
+    const links=[...song.sections.flatMap(g=>g.slides.map(s=>s.groupLink).filter(Boolean)),...[...state.setlist.filter(i=>i.songId===song.id),...(song.masterArrangement?[song.masterArrangement]:[]),...(song.arrangements||[])].flatMap(i=>Object.values(i.slideGroupLinks||{}))];
     if(remove&&(group.slides.length===1||links.some(l=>l.sectionId===group.id&&l.index===at))){alert('This is the last slide or is linked elsewhere. Use individual editing or restore the links first.');return false;}
-    for(const item of state.setlist.filter(i=>i.songId===song.id)){
+    for(const item of [...state.setlist.filter(i=>i.songId===song.id),...(song.masterArrangement?[song.masterArrangement]:[]),...(song.arrangements||[])]){
       remapKeys(item,k=>{const m=k.match(/^(\d+):(\d+)$/);if(!m||item.sequence[Number(m[1])]!==group.id)return k;const n=Number(m[2]);if(remove&&n===at)return null;return m[1]+':'+(n>=at?n+(remove?-1:1):n);});
     }
     for(const l of links)if(l.sectionId===group.id&&l.index>=at)l.index+=remove?-1:1;

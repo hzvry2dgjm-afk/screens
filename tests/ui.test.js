@@ -41,6 +41,18 @@ test('operator boots, creates scripture, separates libraries and edits slides', 
   $('editorRestoreGroup').click();
   assert.match($('editorSlideLabel').textContent,/VERSE 1/);
   $('slideEditorDialog').close();
+  // A custom arrangement preserves the master and can be reused from the library.
+  w.prompt=()=> 'Sunday Version';$('newArrangement').click();
+  assert.match($('arrangementSelect').selectedOptions[0].textContent,/Sunday Version/);
+  w.prompt=()=> 'Master Copy';$('duplicateMaster').click();assert.match($('arrangementSelect').selectedOptions[0].textContent,/Master Copy/);
+  $('addSongButton').click();$('songTitle').value='Second Song';$('lyricsInput').value='[Chorus]\\nSecond song lyric'.replace('\\n','\n');$('importButton').click();
+  $('medleyButton').click();$('medleyTitle').value='Test Medley';
+  $('medleySongList').children[0].click();$('medleySongList').children[1].click();
+  $('medleyPalette').querySelectorAll('.chips')[0].children[0].click();
+  $('medleyPalette').querySelectorAll('.chips')[1].children[0].click();
+  $('saveMedley').click();
+  assert.equal($('activeTitle').textContent,'Test Medley');
+  assert.equal($('sequence').children.length,2);
   $('scriptureButton').click();
   $('scriptureReference').value = 'John 6:60–61';
   $('scriptureText').value = '60 The first verse.\n61 The second verse.';

@@ -12,7 +12,7 @@
   const uniq=(list,label)=>{if(new Set(list.map(x=>x.id)).size!==list.length)fail('Duplicate '+label+' identifiers.');};
   function validateSongs(songs){
     if(!arr(songs)||!songs.every(s=>obj(s)&&id(s.id)&&str(s.title)&&s.title.trim()&&arr(s.sections)&&s.sections.every(g=>obj(g)&&id(g.id)&&str(g.name)&&arr(g.slides)&&g.slides.every(v=>obj(v)&&lines(v.lines)))&&(!('source' in s)||str(s.source))))fail('Invalid song or slide library.');
-    uniq(songs,'library item'); for(const s of songs)uniq(s.sections,'section');
+    uniq(songs,'library item'); for(const s of songs){uniq(s.sections,'section');if('arrangements' in s){if(!arr(s.arrangements)||!s.arrangements.every(a=>obj(a)&&id(a.id)&&str(a.name)))fail('Invalid arrangements.');uniq(s.arrangements,'arrangement');}const variants=[...(s.masterArrangement?[s.masterArrangement]:[]),...(s.arrangements||[])];for(const [n,a] of variants.entries()){if(!obj(a)||!str(a.name))fail('Invalid arrangement.');validateSet([{...a,id:'arrangement-'+n,songId:s.id}], [s]);}}
   }
   function validateSet(setlist,songs){
     if(!arr(setlist))fail('Invalid service order.'); const byId=new Map(songs.map(s=>[s.id,s]));

@@ -1,6 +1,6 @@
 {
   "name": "screens",
-  "version": "0.9.6",
+  "version": "0.9.7",
   "private": true,
   "description": "Offline-first worship lyrics presentation for Mac",
   "main": "main.js",

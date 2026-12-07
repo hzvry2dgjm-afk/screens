@@ -101,3 +101,7 @@ On a Mac, run `npm run dist:mac` after installing dependencies. Build artifacts 
 - The interface currently supports keyboard defaults; hotkey remapping is next.
 - No automated hardware-output validation has been performed on a multi-monitor Mac.
 - A single physical display cannot host two simultaneous fullscreen outputs; windowed previews are provided for testing.
+
+## Master arrangements, custom arrangements and medleys
+
+The Arrangement panel loads a saved master or named arrangement into the current service item. Drag groups into position, then use Save changes, Save as new, Duplicate master, or Save as master. Saved arrangements store the sequence and occurrence-specific edits; shared lyric edits still affect shared groups. Existing service items keep their sequence until explicitly switched. Use New Medley to choose songs and drag their groups into a single reusable library item; the medley contains independent lyric copies and exports without needing the originals. Rebuilding raw lyrics creates a separate song copy to avoid invalidating existing arrangements.
