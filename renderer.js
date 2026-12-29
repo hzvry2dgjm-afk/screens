@@ -17,6 +17,8 @@ function restoreHistory(stack, counterpart) {
   state = JSON.parse(stack.pop()); lastSnapshot = JSON.stringify(state);
   populateEditor(); update(false); historyPaused = false;
   if ($('slideEditorDialog').open) renderSlideEditor();
+  if ($('libraryDialog').open) renderLibrary('song');
+  if ($('servicesDialog').open) { $('serviceName').value=state.serviceName; renderServices(); }
   persistState();
 }
 function moveArray(arr, from, to) {
@@ -257,6 +259,7 @@ function update(persist = true) {
   $('flowTitle').textContent = p.title;
   $('blackoutButton').classList.toggle('active', state.blackout);
   $('blackoutButton').textContent = state.blackout ? '● Restore screens (B)' : '● Blackout (B)';
+  $('currentServiceLabel').textContent = state.serviceName;
   $('setlist').replaceChildren(...state.setlist.map((item, i) => {
     if (item.type === 'divider') {
       const wrapper = document.createElement('div'); wrapper.className = 'service-divider';
@@ -264,7 +267,7 @@ function update(persist = true) {
       const edit = document.createElement('button'); edit.textContent = '✎'; edit.title = 'Rename divider';
       edit.onclick = () => { const title = prompt('Divider title', item.title); if (title?.trim()) { item.title = title.trim(); update(); } };
       const remove = document.createElement('button'); remove.textContent = '×'; remove.title = 'Remove divider';
-      remove.onclick = () => { state.setlist.splice(i, 1); if (i < state.activeItem) state.activeItem--; update(); };
+      remove.onclick = () => removeServiceItem(item.id);
       wrapper.append(label, edit, remove); attachServiceDrag(wrapper, i); return wrapper;
     }
     const button = document.createElement('button');
@@ -275,8 +278,13 @@ function update(persist = true) {
     subtitle.textContent = `${i + 1} · ${itemSong?.type === 'custom' ? 'Announcement / Slide' : itemSong?.type === 'scripture' ? 'Scripture' : 'Song'}`;
     button.append(title, subtitle);
     button.onclick = () => { temporaryClear=false; state.activeItem = i; state.activeSlide = 0; populateEditor(); update(); };
-    attachServiceDrag(button, i);
-    return button;
+    const row = document.createElement('div'); row.className = 'service-item-row';
+    const remove = document.createElement('button'); remove.className = 'remove-service-item';
+    remove.textContent = '×'; remove.title = 'Remove from service (keeps library item)';
+    remove.setAttribute('aria-label', 'Remove '+title.textContent+' from service');
+    remove.onclick = () => removeServiceItem(item.id);
+    row.append(button, remove); attachServiceDrag(row, i);
+    return row;
   }));
   $('slideGrid').replaceChildren(...allSlides().map((slide, i) => {
     const item = state.setlist[state.activeItem];
@@ -316,6 +324,8 @@ function populateEditor() {
 function renderArrangement() {
   const song = activeSong(), item = state.setlist[state.activeItem];
   renderArrangementMenu();
+  $('editSongButton').disabled = !song;
+  $('editSlidesButton').disabled = !song;
   $('editSongButton').textContent = song?.type === 'scripture' ? '✎ Edit scripture' : '✎ Edit current song';
   $('sectionPalette').replaceChildren(...(song?.sections || []).map(section => {
     const button = document.createElement('button'); button.className = `chip ${groupClass(section.name)}`; button.textContent = `＋ ${section.name}`;
@@ -353,6 +363,31 @@ function groupClass(name = '') {
   if (/bridge/i.test(name)) return 'group-bridge';
   return 'group-other';
 }
+function removeServiceItem(id) {
+  const index = state.setlist.findIndex(item => item.id === id);
+  if (index < 0) return;
+  const selected = state.setlist[state.activeItem]?.id;
+  state.setlist.splice(index, 1);
+  if (selected === id) {
+    const next = state.setlist.findIndex((item, i) => i >= index && item.type !== 'divider');
+    const previous = state.setlist.findLastIndex((item, i) => i < index && item.type !== 'divider');
+    state.activeItem = next >= 0 ? next : previous;
+    state.activeSlide = 0;
+    temporaryClear = true;
+  } else {
+    state.activeItem = state.setlist.findIndex(item => item.id === selected);
+  }
+  populateEditor(); update();
+}
+function appendLibraryItem(song, arrangementId) {
+  const wasEmpty = !activeSong();
+  state.setlist.push(newServiceItem(song, arrangementId));
+  if (wasEmpty) {
+    state.activeItem = state.setlist.length - 1; state.activeSlide = 0;
+    temporaryClear = true; populateEditor();
+  }
+  update();
+}
 function attachServiceDrag(element, index) {
   element.draggable = true;
   element.title = `${element.title ? `${element.title} · ` : ''}Drag to reorder service`;
@@ -362,7 +397,9 @@ function attachServiceDrag(element, index) {
   element.ondragleave = () => element.classList.remove('drop-target');
   element.ondrop = event => {
     event.preventDefault(); element.classList.remove('drop-target');
-    const from = Number(event.dataTransfer.getData('application/x-service-index'));
+    const raw = event.dataTransfer.getData('application/x-service-index');
+    if (raw === '') return;
+    const from = Number(raw);
     const selectedId = state.setlist[state.activeItem]?.id;
     if (moveArray(state.setlist, from, index)) { state.activeItem = state.setlist.findIndex(item => item.id === selectedId); update(); }
   };
@@ -472,23 +509,45 @@ function renderLibrary(kind = 'song') {
     const row = document.createElement('div'); row.className = 'library-row';
     const title = document.createElement('strong'); title.textContent = song.title;
     const add = document.createElement('button'); add.className = 'primary'; add.textContent = 'Add to service';
-    add.onclick = () => { state.setlist.push(newServiceItem(song)); state.activeItem = state.setlist.length - 1; state.activeSlide = 0; populateEditor(); $(isSong ? 'libraryDialog' : 'slidesLibraryDialog').close(); update(); };
+    add.onclick = () => { appendLibraryItem(song); $('slidesLibraryDialog').close(); };
     const del = document.createElement('button'); del.className = 'danger'; del.textContent = 'Delete'; del.onclick = () => confirmLibraryDeletion(song);
     const exp = document.createElement('button'); exp.className='secondary'; exp.textContent='Export'; exp.onclick=()=>exportDoc(()=>window.screensTransfer.item(song),song.title);
-    if(isSong){ensureArrangements(song);const select=document.createElement('select');select.setAttribute('aria-label','Arrangement for '+song.title);for(const a of [{id:'master',name:'Master Arrangement'},...song.arrangements]){const o=document.createElement('option');o.value=a.id;o.textContent=a.name;select.append(o);}add.onclick=()=>{state.setlist.push(newServiceItem(song,select.value));state.activeItem=state.setlist.length-1;state.activeSlide=0;populateEditor();$('libraryDialog').close();update();};row.append(title,select,add,exp,del);}
+    if(isSong){row.classList.add('song-library-row');ensureArrangements(song);const select=document.createElement('select');select.setAttribute('aria-label','Arrangement for '+song.title);for(const a of [{id:'master',name:'Master Arrangement'},...song.arrangements]){const o=document.createElement('option');o.value=a.id;o.textContent=a.name;select.append(o);}add.onclick=()=>{appendLibraryItem(song,select.value);added.textContent=state.setlist.filter(item=>item.songId===song.id).length+' in service';$('libraryStatus').textContent='Added '+song.title+' to '+state.serviceName;};const added=document.createElement('span');added.className='library-item-count';const count=state.setlist.filter(item=>item.songId===song.id).length;added.textContent=count?count+' in service':'';const heading=document.createElement('div');heading.className='library-item-heading';heading.append(title,added);const actions=document.createElement('div');actions.className='library-item-actions';actions.append(select,add,exp,del);row.append(heading,actions);}
     else row.append(title,add,exp,del);return row;
   }));
 }
+function duplicateName(name) {
+  const base = (name.trim() || 'Untitled Service') + ' Copy';
+  const used = new Set(state.services.map(s=>s.name.trim().toLowerCase()));
+  let candidate = base, suffix = 2;
+  while (used.has(candidate.toLowerCase())) candidate = base+' '+suffix++;
+  return candidate;
+}
+function duplicateService(source) {
+  const name = duplicateName(source ? source.name : $('serviceName').value);
+  const items = source ? source.setlist : state.setlist;
+  const songs = source?.songs || state.songs.filter(song => items.some(item => item.songId === song.id));
+  const copy = {id:crypto.randomUUID(),name,savedAt:new Date().toISOString(),setlist:clone(items),songs:clone(songs)};
+  try { window.screensTransfer.service(copy); } catch(error) { alert('Could not duplicate service: '+error.message); return; }
+  state.services.push(copy);
+  if (!source) {
+    state.currentServiceId=copy.id; state.serviceName=name; $('serviceName').value=name;
+  }
+  update(); renderServices();
+  $('serviceLibraryStatus').textContent='Created “'+name+'”. Original service kept.';
+}
 function renderServices() {
   $('servicesList').replaceChildren(...state.services.map(service => {
-    const row = document.createElement('div'); row.className = 'library-row';
-    const title = document.createElement('strong'); title.textContent = `${service.name} · ${new Date(service.savedAt).toLocaleDateString()}`;
+    const row = document.createElement('div'); row.className = 'library-row saved-service-row';
+    const title = document.createElement('strong'); title.textContent = `${service.name} · ${new Date(service.savedAt).toLocaleDateString()}${service.id===state.currentServiceId?' · Current':''}`;
     const load = document.createElement('button'); load.className = 'primary'; load.textContent = 'Open';
-    load.onclick = () => { if (!confirmUnsavedService() || !confirm(`Open “${service.name}”?`)) return; try { const doc=window.screensTransfer.service({...service,songs:service.songs||state.songs.filter(song=>service.setlist.some(item=>item.songId===song.id))}); state=window.screensTransfer.merge(state,doc,()=>crypto.randomUUID(),{open:true}).state; state.currentServiceId=service.id; $('serviceName').value=state.serviceName; populateEditor();update();$('servicesDialog').close(); } catch(error){alert(error.message);} };
+    load.onclick = () => { if (!confirmUnsavedService() || !confirm(`Open “${service.name}”?`)) return; try { const doc=window.screensTransfer.service({...service,songs:service.songs||state.songs.filter(song=>service.setlist.some(item=>item.songId===song.id))}); const base={...state,services:state.services.filter(s=>s.id!==service.id)}; const opened=window.screensTransfer.merge(base,doc,()=>crypto.randomUUID(),{open:true}).state; const snapshot=opened.services.pop(); opened.services=state.services.map(s=>s.id===service.id?snapshot:opened.services.find(x=>x.id===s.id)); state=opened; state.currentServiceId=snapshot.id; temporaryClear=false; $('serviceName').value=state.serviceName; populateEditor();update();$('servicesDialog').close(); } catch(error){alert(error.message);} };
     const del = document.createElement('button'); del.className = 'secondary'; del.textContent = 'Remove';
     del.onclick = () => { if (!confirm(`Remove saved service “${service.name}”?`)) return; state.services = state.services.filter(s => s.id !== service.id); update(); renderServices(); };
     const exp=document.createElement('button');exp.className='secondary';exp.textContent='Export';exp.onclick=()=>exportDoc(()=>window.screensTransfer.service({...service,songs:service.songs||state.songs.filter(song=>service.setlist.some(item=>item.songId===song.id))}),service.name);
-    row.append(title, load, exp, del); return row;
+    const dup=document.createElement('button');dup.className='secondary';dup.textContent='Duplicate';dup.setAttribute('aria-label','Duplicate '+service.name);dup.onclick=()=>duplicateService(service);
+    const actions=document.createElement('div');actions.className='library-item-actions';actions.append(load,dup,exp,del);
+    row.append(title, actions); return row;
   }));
 }
 function renderQuickSearch() {
@@ -723,7 +782,8 @@ async function init() {
     creatingSong = false; populateEditor(); $('builderHeading').textContent = 'Edit Song'; $('buildMessage').textContent = ''; $('builderDialog').showModal();
   };
   $('screenButton').onclick = async () => { await refreshDisplays(); $('displayDialog').showModal(); };
-  $('libraryButton').onclick = () => { renderLibrary('song'); $('libraryDialog').showModal(); };
+  $('libraryButton').onclick = () => { $('libraryStatus').textContent=''; renderLibrary('song'); $('libraryDialog').showModal(); $('songSearch').focus(); };
+  $('addToServiceButton').onclick = () => $('libraryButton').click();
   $('slidesLibraryButton').onclick = () => { renderLibrary('slides'); $('slidesLibraryDialog').showModal(); };
   $('announcementButton').onclick = $('newCustomSlideButton').onclick = () => { $('slidesLibraryDialog').close(); $('customSlideTitle').value = ''; $('customSlideText').value = ''; $('customSlideDialog').showModal(); };
   $('saveCustomSlideButton').onclick = () => {
@@ -736,9 +796,9 @@ async function init() {
   };
   $('songSearch').oninput = () => renderLibrary('song');
   $('slidesSearch').oninput = () => renderLibrary('slides');
-  $('servicesButton').onclick = () => { $('serviceName').value = state.serviceName; renderServices(); $('servicesDialog').showModal(); };
-  $('saveServiceButton').onclick = () => { const name = $('serviceName').value.trim() || 'Untitled Service'; const matches = state.services.filter(s => s.name.trim().toLowerCase() === name.toLowerCase()); const existing = matches.find(s => s.id === state.currentServiceId) || matches.sort((a,b) => String(b.savedAt).localeCompare(String(a.savedAt)))[0]; if (existing && !confirm(`Replace saved service “${existing.name}”?`)) return; state.serviceName = name; const referenced = new Set(state.setlist.map(item => item.songId).filter(Boolean)); const snapshot = { id: existing?.id || crypto.randomUUID(), name, setlist: clone(state.setlist), songs: clone(state.songs.filter(song => referenced.has(song.id))), savedAt: new Date().toISOString() }; if (existing) state.services = state.services.map(s => s.id === existing.id ? snapshot : s); else state.services.push(snapshot); state.currentServiceId = snapshot.id; update(); renderServices(); };
-  $('duplicateServiceButton').onclick = () => { $('serviceName').value = `${state.serviceName} Copy`; $('saveServiceButton').click(); };
+  $('servicesButton').onclick = () => { $('serviceName').value = state.serviceName; $('serviceLibraryStatus').textContent=''; renderServices(); $('servicesDialog').showModal(); };
+  $('saveServiceButton').onclick = () => { const name = $('serviceName').value.trim() || 'Untitled Service'; const matches = state.services.filter(s => s.name.trim().toLowerCase() === name.toLowerCase()); const current = state.services.find(s=>s.id===state.currentServiceId); if(current && matches.some(s=>s.id!==current.id) && !matches.some(s=>s.id===current.id)){alert('A different service already uses that name. Choose another name.');return;} const existing = current || matches.sort((a,b) => String(b.savedAt).localeCompare(String(a.savedAt)))[0]; if (existing && !confirm(`Replace saved service “${existing.name}”?`)) return; state.serviceName = name; const referenced = new Set(state.setlist.map(item => item.songId).filter(Boolean)); const snapshot = { id: existing?.id || crypto.randomUUID(), name, setlist: clone(state.setlist), songs: clone(state.songs.filter(song => referenced.has(song.id))), savedAt: new Date().toISOString() }; if (existing) state.services = state.services.map(s => s.id === existing.id ? snapshot : s); else state.services.push(snapshot); state.currentServiceId = snapshot.id; update(); renderServices(); };
+  $('duplicateServiceButton').onclick = () => duplicateService();
   $('newServiceButton').onclick = () => { if (!confirmUnsavedService() || !confirm('Start a blank service?')) return; state.setlist = []; state.activeItem = 0; state.activeSlide = 0; state.currentServiceId = null; state.serviceName = 'New Service'; $('serviceName').value = state.serviceName; update(); $('servicesDialog').close(); };
   $('exportServiceButton').onclick=()=>exportDoc(()=>window.screensTransfer.service(window.screensTransfer.snapshot(state,$('serviceName').value||state.serviceName,()=>crypto.randomUUID())), $('serviceName').value||state.serviceName);
   $('exportCurrentItem').onclick=()=>{const item=state.setlist[state.activeItem];if(!item||item.type==='divider')return alert('Select a presentation first.');exportDoc(()=>window.screensTransfer.service(window.screensTransfer.snapshot(state,activeSong().title,()=>crypto.randomUUID(),[item])),activeSong().title);};
