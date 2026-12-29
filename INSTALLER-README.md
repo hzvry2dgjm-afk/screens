@@ -13,7 +13,7 @@ This archive is source code, not a compiled installer. The application code is u
 
 1. Create a private GitHub repository for Screens and upload the contents of the extracted project, including `.github/workflows/build-mac.yml` (hidden directories may need to be made visible; alternatively create the workflow file from GitHub's web editor).
 2. Open the Actions tab, select **Build Screens for Mac**, and run the workflow if it has not already started on the main branch.
-3. After a successful run, download the **Screens-Mac-Apple-Silicon** artifact. Extract the downloaded artifact ZIP to find the DMG.
+3. After a successful run, download the **Screens-arm64** artifact. Extract the downloaded artifact ZIP to find the DMG.
 
 ## Install on the church Mac
 
